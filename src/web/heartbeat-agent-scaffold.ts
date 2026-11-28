@@ -30,7 +30,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { PROJECT_ROOT } from '../config.js'
+import { PROJECT_ROOT, MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 
 const HEARTBEAT_AGENT_NAME = 'heartbeat'
@@ -167,7 +167,7 @@ When you receive the heartbeat prompt:
 
    \`\`\`bash
    python3 /home/domin/marveen/scripts/noa-api.py POST /api/messages \\
-     '{"from":"heartbeat","to":"marveen","content":"<the formatted text, JSON-escaped>"}'
+     '{"from":"heartbeat","to":"${MAIN_AGENT_ID}","content":"<the formatted text, JSON-escaped>"}'
    \`\`\`
 
    If the report is long enough that inline JSON quoting is awkward, pipe

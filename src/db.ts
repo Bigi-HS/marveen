@@ -404,7 +404,7 @@ export function initDatabase(dbPathOverride?: string): void {
       description TEXT,
       category TEXT NOT NULL DEFAULT 'Egyéb',
       status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','reviewed','kanban','rejected')),
-      source TEXT NOT NULL DEFAULT 'marveen',
+      source TEXT NOT NULL DEFAULT 'manual',
       kanban_id TEXT,
       impact INTEGER,
       effort INTEGER,
