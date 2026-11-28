@@ -69,8 +69,19 @@ def get_deployed_tip():
 
 
 def get_delta_prs(tip, target):
+    """Return one "<sha> <subject>" line per deployable change in tip..target.
+
+    Counts first-parent commits (squash OR merge). The fleet now SQUASH-merges
+    PRs, which land as single-parent commits on develop (subject like
+    `fix(x): ... (#1149)`) and are NOT merge commits -- the old `--merges` filter
+    returned 0 for them, so every squash PR reported "Delta: 0 PRs" and deploy.sh
+    skipped the build/restart. `--first-parent` counts each squash commit, each
+    `--no-ff` merge commit, and any direct push as exactly one first-parent line =
+    one deployable change. get_pr_files uses sha^1..sha (first-parent), so risk
+    classification works for both squash and merge commits unchanged.
+    """
     result = subprocess.run(
-        ["git", "-C", REPO, "log", "--merges", "--oneline", f"{tip}..{target}"],
+        ["git", "-C", REPO, "log", "--first-parent", "--oneline", f"{tip}..{target}"],
         capture_output=True,
         text=True,
     )
