@@ -61,13 +61,14 @@ function wipe(): void {
 beforeEach(wipe)
 afterEach(wipe)
 
-// cf0d1bfe enum-widen (Boss TG4599): 14 -> 27 canonical prefixes. PA retired
-// (folded to ASST via PROJECT_VALUE_REMAP); 14 new granular codes added, incl.
-// the CONT-family (DUB/DL/DISC/BIGI) which are now VALID standalone project
-// values (they still fold into the CONT lane on the board, a display concern).
+// cf0d1bfe enum-widen (Boss TG4599): 14 -> 27 canonical prefixes; TAXO-TRIM
+// (Boss 2026-11-28, card 81c044dc): DUB (Dubler channel) + DL (video pipeline)
+// retired -> 25. PA retired (folded to ASST) and DUB/DL retired (folded to CONT)
+// via PROJECT_VALUE_REMAP. The remaining CONT-family (DISC/BIGI) are still VALID
+// standalone project values (they fold into the CONT lane on the board).
 const CANONICAL = [
   'AGENT', 'ASST', 'BIGI', 'BUCC', 'CONT', 'CORE', 'CV', 'DASH', 'DEC',
-  'DISC', 'DL', 'DND', 'DUB', 'EDU', 'ENG', 'FABLE', 'FIX', 'KANB', 'KHOOT',
+  'DISC', 'DND', 'EDU', 'ENG', 'FABLE', 'FIX', 'KANB', 'KHOOT',
   'MEM', 'OAUTH', 'OPS', 'RES', 'SEC', 'VOICE', 'WEB', 'WELL',
 ]
 
@@ -76,18 +77,24 @@ const CANONICAL = [
 // ---------------------------------------------------------------------------
 
 describe('CF0D1BFE enum shape', () => {
-  it('CARD_PROJECTS is exactly the 27 canonical prefixes', () => {
+  it('CARD_PROJECTS is exactly the 25 canonical prefixes', () => {
     expect([...CARD_PROJECTS].sort()).toEqual([...CANONICAL].sort())
   })
 
   it('VALID_PROJECTS set mirrors CARD_PROJECTS', () => {
     for (const p of CANONICAL) expect(VALID_PROJECTS.has(p)).toBe(true)
-    expect(VALID_PROJECTS.size).toBe(27)
+    expect(VALID_PROJECTS.size).toBe(25)
   })
 
   it('PA is retired from the enum (folded to ASST via remap)', () => {
     expect(VALID_PROJECTS.has('PA')).toBe(false)
     expect(VALID_PROJECTS.has('ASST')).toBe(true)
+  })
+
+  it('DUB + DL are retired from the enum (folded to CONT via remap)', () => {
+    expect(VALID_PROJECTS.has('DUB')).toBe(false)
+    expect(VALID_PROJECTS.has('DL')).toBe(false)
+    expect(VALID_PROJECTS.has('CONT')).toBe(true)
   })
 })
 
@@ -96,7 +103,7 @@ describe('CF0D1BFE enum shape', () => {
 // ---------------------------------------------------------------------------
 
 describe('CF0D1BFE false-positive: canonical project values accepted', () => {
-  it('all 27 canonical values are accepted by createCard', () => {
+  it('all 25 canonical values are accepted by createCard', () => {
     for (const p of CANONICAL) {
       const card = createCard({ title: `Task ${p}`, project: p, suppressIntake: true })
       expect(card.project).toBe(p)
@@ -128,6 +135,7 @@ describe('CF0D1BFE false-negative: non-canonical project values rejected', () =>
     'DASH ENG',      // space multi-token
     'CONT-BIGI',     // hyphen composite
     'PA',            // retired by the enum-widen (folded to ASST via remap)
+    'DUB', 'DL',     // retired by TAXO-TRIM (card 81c044dc, folded to CONT via remap)
     'KB', 'DUBLER',  // still-unknown near-misses
   ]
   for (const bad of BAD) {
@@ -230,9 +238,14 @@ describe('assertProjectPresent helper (route POST policy)', () => {
     expect(() => assertProjectPresent('PA')).toThrow(InvalidProjectError)
   })
 
-  it('accepts the CONT-family + ASST values as present + canonical', () => {
+  it('rejects the retired DUB + DL values (TAXO-TRIM, folded to CONT)', () => {
+    expect(() => assertProjectPresent('DUB')).toThrow(InvalidProjectError)
+    expect(() => assertProjectPresent('dl')).toThrow(InvalidProjectError)
+  })
+
+  it('accepts the remaining CONT-family + ASST values as present + canonical', () => {
     expect(assertProjectPresent('BIGI')).toBe('BIGI')
-    expect(assertProjectPresent('dub')).toBe('DUB')
+    expect(assertProjectPresent('disc')).toBe('DISC')
     expect(assertProjectPresent('asst')).toBe('ASST')
   })
 

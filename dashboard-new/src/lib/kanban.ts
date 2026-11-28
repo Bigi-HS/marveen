@@ -135,8 +135,8 @@ export function groupCardsByStatus(cards: KanbanCard[]): KanbanGroups {
  * Group cards by their project taxonomy prefix (card cf0d1bfe S3, enum-widen
  * Boss TG4599), for the project-grouped board view. Lanes come first in
  * PROJECT_LANES order; empty lanes are omitted (no empty columns). The
- * CONT-family (DUB/DL/DISC/BIGI) are canonical VALUES that fold into the single
- * CONT lane -- 5 codes, 1 visual lane. Cards whose project is null or
+ * CONT-family (DISC/BIGI, post-TAXO-TRIM) are canonical VALUES that fold into the
+ * single CONT lane -- 3 codes, 1 visual lane. Cards whose project is null or
  * non-canonical collect into a single trailing group keyed `null` (the "Egyéb"
  * lane). Backend order is preserved within each group.
  *
