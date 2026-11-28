@@ -61,14 +61,17 @@ function wipe(): void {
 beforeEach(wipe)
 afterEach(wipe)
 
-// cf0d1bfe enum-widen (Boss TG4599): 14 -> 27 canonical prefixes. PA retired
-// (folded to ASST via PROJECT_VALUE_REMAP); 14 new granular codes added, incl.
-// the CONT-family (DUB/DL/DISC/BIGI) which are now VALID standalone project
-// values (they still fold into the CONT lane on the board, a display concern).
+// cf0d1bfe enum-widen (Boss TG4599): 14 -> 27 canonical prefixes; TAXO-UPDATE
+// (Boss 2026-11-28, card 81c044dc, TG10971+TG10973): net-27 swap -- DUB (Dubler
+// channel) + DL (video pipeline) retired and folded to CONT via
+// PROJECT_VALUE_REMAP; APP (phone + desktop apps) and SPEC (spec writing) added
+// as their own prefixes. PA retired (folded to ASST) earlier. The remaining
+// CONT-family (DISC/BIGI) are still VALID standalone project values (they fold
+// into the CONT lane on the board); APP/SPEC are their own lanes, NOT content.
 const CANONICAL = [
-  'AGENT', 'ASST', 'BIGI', 'BUCC', 'CONT', 'CORE', 'CV', 'DASH', 'DEC',
-  'DISC', 'DL', 'DND', 'DUB', 'EDU', 'ENG', 'FABLE', 'FIX', 'KANB', 'KHOOT',
-  'MEM', 'OAUTH', 'OPS', 'RES', 'SEC', 'VOICE', 'WEB', 'WELL',
+  'AGENT', 'APP', 'ASST', 'BIGI', 'BUCC', 'CONT', 'CORE', 'CV', 'DASH', 'DEC',
+  'DISC', 'DND', 'EDU', 'ENG', 'FABLE', 'FIX', 'KANB', 'KHOOT',
+  'MEM', 'OAUTH', 'OPS', 'RES', 'SEC', 'SPEC', 'VOICE', 'WEB', 'WELL',
 ]
 
 // ---------------------------------------------------------------------------
@@ -89,6 +92,17 @@ describe('CF0D1BFE enum shape', () => {
     expect(VALID_PROJECTS.has('PA')).toBe(false)
     expect(VALID_PROJECTS.has('ASST')).toBe(true)
   })
+
+  it('DUB + DL are retired from the enum (folded to CONT via remap)', () => {
+    expect(VALID_PROJECTS.has('DUB')).toBe(false)
+    expect(VALID_PROJECTS.has('DL')).toBe(false)
+    expect(VALID_PROJECTS.has('CONT')).toBe(true)
+  })
+
+  it('APP + SPEC are added to the enum as their own prefixes', () => {
+    expect(VALID_PROJECTS.has('APP')).toBe(true)
+    expect(VALID_PROJECTS.has('SPEC')).toBe(true)
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -101,6 +115,15 @@ describe('CF0D1BFE false-positive: canonical project values accepted', () => {
       const card = createCard({ title: `Task ${p}`, project: p, suppressIntake: true })
       expect(card.project).toBe(p)
     }
+  })
+
+  it('newly-added APP + SPEC are accepted and mint APP-NNN / SPEC-NNN codes', () => {
+    const app = createCard({ title: 'Mobile app', project: 'app', suppressIntake: true })
+    expect(app.project).toBe('APP')
+    expect(app.code).toMatch(/^APP-\d+$/)
+    const spec = createCard({ title: 'Write a spec', project: 'spec', suppressIntake: true })
+    expect(spec.project).toBe('SPEC')
+    expect(spec.code).toMatch(/^SPEC-\d+$/)
   })
 
   it('normalizes case: "dash" is accepted and stored as "DASH"', () => {
@@ -128,6 +151,7 @@ describe('CF0D1BFE false-negative: non-canonical project values rejected', () =>
     'DASH ENG',      // space multi-token
     'CONT-BIGI',     // hyphen composite
     'PA',            // retired by the enum-widen (folded to ASST via remap)
+    'DUB', 'DL',     // retired by TAXO-TRIM (card 81c044dc, folded to CONT via remap)
     'KB', 'DUBLER',  // still-unknown near-misses
   ]
   for (const bad of BAD) {
@@ -230,9 +254,14 @@ describe('assertProjectPresent helper (route POST policy)', () => {
     expect(() => assertProjectPresent('PA')).toThrow(InvalidProjectError)
   })
 
-  it('accepts the CONT-family + ASST values as present + canonical', () => {
+  it('rejects the retired DUB + DL values (TAXO-TRIM, folded to CONT)', () => {
+    expect(() => assertProjectPresent('DUB')).toThrow(InvalidProjectError)
+    expect(() => assertProjectPresent('dl')).toThrow(InvalidProjectError)
+  })
+
+  it('accepts the remaining CONT-family + ASST values as present + canonical', () => {
     expect(assertProjectPresent('BIGI')).toBe('BIGI')
-    expect(assertProjectPresent('dub')).toBe('DUB')
+    expect(assertProjectPresent('disc')).toBe('DISC')
     expect(assertProjectPresent('asst')).toBe('ASST')
   })
 

@@ -137,17 +137,23 @@ export class InvalidProjectError extends Error {
 // ---------------------------------------------------------------------------
 
 // The stored `project` field IS the taxonomy bucket. Card-code enum-widen (Boss
-// TG4599): 27 canonical prefixes. PA is retired -- its cards fold to ASST via
-// PROJECT_VALUE_REMAP while keeping their historical PA-NNN code. The 14 new
-// granular codes break domains out of the old CONT/OPS/PA buckets. The
-// CONT-family (DUB/DL/DISC/BIGI) ARE valid standalone project values now; on the
-// board they still render under the single CONT lane (a frontend display fold,
-// see dashboard-new lib/project.ts), but as stored values they are first-class.
-// Adding a prefix is a one-line change here. The routing key stays the hex id --
-// this only constrains the label bucket.
+// TG4599) then TAXO-UPDATE (Boss 2026-11-28, card 81c044dc, TG10971+TG10973): 27
+// canonical prefixes. Net-27 swap -- retired DUB (Dubler channel) + DL (video
+// pipeline) are removed and fold to CONT via PROJECT_VALUE_REMAP while keeping
+// their historical PREFIX-NNN code (PA -> ASST is the earlier precedent); and two
+// new domains are added as their own prefixes: APP (phone + desktop apps) and
+// SPEC (spec writing). APP/SPEC are NOT content -- they get their own board lanes,
+// so they are deliberately absent from the dashboard CONT_FAMILY. The remaining
+// CONT-family (DISC/BIGI) ARE valid standalone project values; on the board they
+// still render under the single CONT lane (a frontend display fold, see
+// dashboard-new lib/project.ts), but as stored values they are first-class.
+// Adding a prefix is a one-line change here (Boss forward rule: a genuinely new
+// domain gets its own prefix, same mechanism). The routing key stays the hex id
+// -- this only constrains the label bucket.
 export const CARD_PROJECTS = [
   'DASH', 'CORE', 'MEM', 'OPS', 'ENG', 'AGENT', 'KANB', 'FIX', 'WEB', 'OAUTH', 'SEC',
-  'CONT', 'DUB', 'DL', 'DISC', 'BIGI', 'FABLE', 'KHOOT', 'VOICE', 'CV',
+  'APP', 'SPEC',
+  'CONT', 'DISC', 'BIGI', 'FABLE', 'KHOOT', 'VOICE', 'CV',
   'ASST', 'EDU', 'WELL', 'DEC', 'RES', 'DND', 'BUCC',
 ] as const
 
@@ -613,6 +619,12 @@ export const PROJECT_VALUE_REMAP: Readonly<Record<string, CardProject>> = {
   // only touches code-less rows -- an existing PA-NNN code stays immutable
   // (identical to any other reproject; the code is a permanent historical id).
   PA: 'ASST',
+  // TAXO-TRIM (Boss 2026-11-28, card 81c044dc): Dubler channel (DUB) + video
+  // pipeline (DL) retired. The ~18 DUB + ~9 DL historical cards fold to CONT on
+  // the next migration pass; their immutable DUB-NNN / DL-NNN codes stay as
+  // permanent historical ids (the code-backfill only touches code-less rows).
+  DUB: 'CONT',
+  DL: 'CONT',
 }
 
 // ---------------------------------------------------------------------------

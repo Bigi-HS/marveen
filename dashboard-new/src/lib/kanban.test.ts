@@ -95,31 +95,38 @@ describe('groupCardsByProject (cf0d1bfe S3)', () => {
   })
 })
 
-describe('groupCardsByProject CONT-family folding (cf0d1bfe enum-widen)', () => {
-  it('folds the CONT-family (DUB/DL/DISC/BIGI) into the single CONT lane', () => {
+describe('groupCardsByProject CONT-family folding (cf0d1bfe enum-widen, TAXO-TRIM 81c044dc)', () => {
+  it('folds the CONT-family (DISC/BIGI) into the single CONT lane', () => {
     const groups = groupCardsByProject([
       pcard('c1', 'CONT'),
-      pcard('du1', 'DUB'),
-      pcard('dl1', 'DL'),
       pcard('di1', 'DISC'),
       pcard('b1', 'BIGI'),
     ])
-    // one visual lane, keyed CONT -- no separate DUB/DL/DISC/BIGI lanes
+    // one visual lane, keyed CONT -- no separate DISC/BIGI lanes
     expect(groups.map((g) => g.project)).toEqual(['CONT'])
-    expect(groups[0].cards.map((c) => c.id)).toEqual(['c1', 'du1', 'dl1', 'di1', 'b1'])
+    expect(groups[0].cards.map((c) => c.id)).toEqual(['c1', 'di1', 'b1'])
   })
 
   it('produces a CONT lane even when only family members (no bare CONT) are present', () => {
-    const groups = groupCardsByProject([pcard('du1', 'DUB'), pcard('b1', 'BIGI')])
+    const groups = groupCardsByProject([pcard('di1', 'DISC'), pcard('b1', 'BIGI')])
     expect(groups.map((g) => g.project)).toEqual(['CONT'])
-    expect(groups[0].cards.map((c) => c.id)).toEqual(['du1', 'b1'])
+    expect(groups[0].cards.map((c) => c.id)).toEqual(['di1', 'b1'])
   })
 
-  it('never emits a standalone DUB/DL/DISC/BIGI lane', () => {
-    const groups = groupCardsByProject([pcard('du1', 'DUB'), pcard('e1', 'ENG')])
+  it('never emits a standalone DISC/BIGI lane', () => {
+    const groups = groupCardsByProject([pcard('di1', 'DISC'), pcard('e1', 'ENG')])
     // ENG precedes CONT in the canonical lane order
     expect(groups.map((g) => g.project)).toEqual(['ENG', 'CONT'])
-    expect(groups.some((g) => ['DUB', 'DL', 'DISC', 'BIGI'].includes(g.project ?? ''))).toBe(false)
+    expect(groups.some((g) => ['DISC', 'BIGI'].includes(g.project ?? ''))).toBe(false)
+  })
+
+  it('routes the retired DUB/DL values to the Egyeb lane (TAXO-TRIM; server bulk-folds them to CONT)', () => {
+    // Post-TAXO-TRIM, DUB/DL are no longer canonical; the server migration folds
+    // stored DUB/DL -> CONT, but a pre-migration straggler must not crash or spawn
+    // a phantom lane -- it collects into the trailing Egyeb (null) group.
+    const groups = groupCardsByProject([pcard('e1', 'ENG'), pcard('du1', 'DUB'), pcard('dl1', 'DL')])
+    expect(groups.find((g) => g.project === null)?.cards.map((c) => c.id)).toEqual(['du1', 'dl1'])
+    expect(groups.some((g) => ['DUB', 'DL'].includes(g.project ?? ''))).toBe(false)
   })
 
   it('treats the new granular codes (AGENT/ASST) as canonical, not Egyeb', () => {
@@ -128,6 +135,18 @@ describe('groupCardsByProject CONT-family folding (cf0d1bfe enum-widen)', () => 
     expect(keys).toContain('AGENT')
     expect(keys).toContain('ASST')
     expect(keys).not.toContain(null)
+  })
+
+  it('gives the new APP + SPEC codes their own lanes (not folded into CONT, not Egyeb)', () => {
+    // TAXO-UPDATE (81c044dc): APP/SPEC are standalone lanes -- NOT in CONT_FAMILY.
+    const groups = groupCardsByProject([pcard('ap1', 'APP'), pcard('sp1', 'SPEC'), pcard('c1', 'CONT')])
+    const keys = groups.map((g) => g.project)
+    expect(keys).toContain('APP')
+    expect(keys).toContain('SPEC')
+    expect(keys).toContain('CONT')
+    expect(keys).not.toContain(null)
+    // APP/SPEC stay their own lanes, never folded under CONT
+    expect(groups.find((g) => g.project === 'CONT')?.cards.map((c) => c.id)).toEqual(['c1'])
   })
 
   it('still routes a genuinely non-canonical value to the Egyeb lane', () => {
