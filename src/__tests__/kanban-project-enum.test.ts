@@ -61,15 +61,17 @@ function wipe(): void {
 beforeEach(wipe)
 afterEach(wipe)
 
-// cf0d1bfe enum-widen (Boss TG4599): 14 -> 27 canonical prefixes; TAXO-TRIM
-// (Boss 2026-11-28, card 81c044dc): DUB (Dubler channel) + DL (video pipeline)
-// retired -> 25. PA retired (folded to ASST) and DUB/DL retired (folded to CONT)
-// via PROJECT_VALUE_REMAP. The remaining CONT-family (DISC/BIGI) are still VALID
-// standalone project values (they fold into the CONT lane on the board).
+// cf0d1bfe enum-widen (Boss TG4599): 14 -> 27 canonical prefixes; TAXO-UPDATE
+// (Boss 2026-11-28, card 81c044dc, TG10971+TG10973): net-27 swap -- DUB (Dubler
+// channel) + DL (video pipeline) retired and folded to CONT via
+// PROJECT_VALUE_REMAP; APP (phone + desktop apps) and SPEC (spec writing) added
+// as their own prefixes. PA retired (folded to ASST) earlier. The remaining
+// CONT-family (DISC/BIGI) are still VALID standalone project values (they fold
+// into the CONT lane on the board); APP/SPEC are their own lanes, NOT content.
 const CANONICAL = [
-  'AGENT', 'ASST', 'BIGI', 'BUCC', 'CONT', 'CORE', 'CV', 'DASH', 'DEC',
+  'AGENT', 'APP', 'ASST', 'BIGI', 'BUCC', 'CONT', 'CORE', 'CV', 'DASH', 'DEC',
   'DISC', 'DND', 'EDU', 'ENG', 'FABLE', 'FIX', 'KANB', 'KHOOT',
-  'MEM', 'OAUTH', 'OPS', 'RES', 'SEC', 'VOICE', 'WEB', 'WELL',
+  'MEM', 'OAUTH', 'OPS', 'RES', 'SEC', 'SPEC', 'VOICE', 'WEB', 'WELL',
 ]
 
 // ---------------------------------------------------------------------------
@@ -77,13 +79,13 @@ const CANONICAL = [
 // ---------------------------------------------------------------------------
 
 describe('CF0D1BFE enum shape', () => {
-  it('CARD_PROJECTS is exactly the 25 canonical prefixes', () => {
+  it('CARD_PROJECTS is exactly the 27 canonical prefixes', () => {
     expect([...CARD_PROJECTS].sort()).toEqual([...CANONICAL].sort())
   })
 
   it('VALID_PROJECTS set mirrors CARD_PROJECTS', () => {
     for (const p of CANONICAL) expect(VALID_PROJECTS.has(p)).toBe(true)
-    expect(VALID_PROJECTS.size).toBe(25)
+    expect(VALID_PROJECTS.size).toBe(27)
   })
 
   it('PA is retired from the enum (folded to ASST via remap)', () => {
@@ -96,6 +98,11 @@ describe('CF0D1BFE enum shape', () => {
     expect(VALID_PROJECTS.has('DL')).toBe(false)
     expect(VALID_PROJECTS.has('CONT')).toBe(true)
   })
+
+  it('APP + SPEC are added to the enum as their own prefixes', () => {
+    expect(VALID_PROJECTS.has('APP')).toBe(true)
+    expect(VALID_PROJECTS.has('SPEC')).toBe(true)
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -103,11 +110,20 @@ describe('CF0D1BFE enum shape', () => {
 // ---------------------------------------------------------------------------
 
 describe('CF0D1BFE false-positive: canonical project values accepted', () => {
-  it('all 25 canonical values are accepted by createCard', () => {
+  it('all 27 canonical values are accepted by createCard', () => {
     for (const p of CANONICAL) {
       const card = createCard({ title: `Task ${p}`, project: p, suppressIntake: true })
       expect(card.project).toBe(p)
     }
+  })
+
+  it('newly-added APP + SPEC are accepted and mint APP-NNN / SPEC-NNN codes', () => {
+    const app = createCard({ title: 'Mobile app', project: 'app', suppressIntake: true })
+    expect(app.project).toBe('APP')
+    expect(app.code).toMatch(/^APP-\d+$/)
+    const spec = createCard({ title: 'Write a spec', project: 'spec', suppressIntake: true })
+    expect(spec.project).toBe('SPEC')
+    expect(spec.code).toMatch(/^SPEC-\d+$/)
   })
 
   it('normalizes case: "dash" is accepted and stored as "DASH"', () => {

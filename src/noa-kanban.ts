@@ -137,18 +137,22 @@ export class InvalidProjectError extends Error {
 // ---------------------------------------------------------------------------
 
 // The stored `project` field IS the taxonomy bucket. Card-code enum-widen (Boss
-// TG4599) then TAXO-TRIM (Boss 2026-11-28, card 81c044dc): 25 canonical prefixes.
-// Retired values fold to a canonical one via PROJECT_VALUE_REMAP while keeping
-// their historical PREFIX-NNN code: PA -> ASST, and DUB (Dubler channel) + DL
-// (video pipeline) -> CONT now that both content domains are shut down. The
-// remaining CONT-family (DISC/BIGI) ARE valid standalone project values; on the
-// board they still render under the single CONT lane (a frontend display fold,
-// see dashboard-new lib/project.ts), but as stored values they are first-class.
+// TG4599) then TAXO-UPDATE (Boss 2026-11-28, card 81c044dc, TG10971+TG10973): 27
+// canonical prefixes. Net-27 swap -- retired DUB (Dubler channel) + DL (video
+// pipeline) are removed and fold to CONT via PROJECT_VALUE_REMAP while keeping
+// their historical PREFIX-NNN code (PA -> ASST is the earlier precedent); and two
+// new domains are added as their own prefixes: APP (phone + desktop apps) and
+// SPEC (spec writing). APP/SPEC are NOT content -- they get their own board lanes,
+// so they are deliberately absent from the dashboard CONT_FAMILY. The remaining
+// CONT-family (DISC/BIGI) ARE valid standalone project values; on the board they
+// still render under the single CONT lane (a frontend display fold, see
+// dashboard-new lib/project.ts), but as stored values they are first-class.
 // Adding a prefix is a one-line change here (Boss forward rule: a genuinely new
 // domain gets its own prefix, same mechanism). The routing key stays the hex id
 // -- this only constrains the label bucket.
 export const CARD_PROJECTS = [
   'DASH', 'CORE', 'MEM', 'OPS', 'ENG', 'AGENT', 'KANB', 'FIX', 'WEB', 'OAUTH', 'SEC',
+  'APP', 'SPEC',
   'CONT', 'DISC', 'BIGI', 'FABLE', 'KHOOT', 'VOICE', 'CV',
   'ASST', 'EDU', 'WELL', 'DEC', 'RES', 'DND', 'BUCC',
 ] as const

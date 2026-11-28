@@ -137,6 +137,18 @@ describe('groupCardsByProject CONT-family folding (cf0d1bfe enum-widen, TAXO-TRI
     expect(keys).not.toContain(null)
   })
 
+  it('gives the new APP + SPEC codes their own lanes (not folded into CONT, not Egyeb)', () => {
+    // TAXO-UPDATE (81c044dc): APP/SPEC are standalone lanes -- NOT in CONT_FAMILY.
+    const groups = groupCardsByProject([pcard('ap1', 'APP'), pcard('sp1', 'SPEC'), pcard('c1', 'CONT')])
+    const keys = groups.map((g) => g.project)
+    expect(keys).toContain('APP')
+    expect(keys).toContain('SPEC')
+    expect(keys).toContain('CONT')
+    expect(keys).not.toContain(null)
+    // APP/SPEC stay their own lanes, never folded under CONT
+    expect(groups.find((g) => g.project === 'CONT')?.cards.map((c) => c.id)).toEqual(['c1'])
+  })
+
   it('still routes a genuinely non-canonical value to the Egyeb lane', () => {
     const groups = groupCardsByProject([pcard('e1', 'ENG'), pcard('pa1', 'PA')])
     // PA is retired from the frontend enum too -> uncategorized

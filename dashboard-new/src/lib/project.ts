@@ -1,14 +1,16 @@
 /**
  * Canonical card-code taxonomy prefixes (card cf0d1bfe, enum-widen Boss TG4599;
- * TAXO-TRIM card 81c044dc). Mirrors the server-side `CARD_PROJECTS` in
+ * TAXO-UPDATE card 81c044dc). Mirrors the server-side `CARD_PROJECTS` in
  * src/noa-kanban.ts -- the two lists must stay in lock-step; the server is the
  * source of truth and rejects any value outside this set on the write path
- * (#439). 25 prefixes: PA retired (folded to ASST) and DUB/DL retired (folded to
- * CONT) on the server. Order matches the server declaration; this is the validity
+ * (#439). 27 prefixes: PA retired (folded to ASST) and DUB/DL retired (folded to
+ * CONT) on the server; APP (phone + desktop apps) and SPEC (spec writing) added
+ * as their own lanes. Order matches the server declaration; this is the validity
  * set, NOT the display-lane order.
  */
 export const CARD_PROJECTS = [
   'DASH', 'CORE', 'MEM', 'OPS', 'ENG', 'AGENT', 'KANB', 'FIX', 'WEB', 'OAUTH', 'SEC',
+  'APP', 'SPEC',
   'CONT', 'DISC', 'BIGI', 'FABLE', 'KHOOT', 'VOICE', 'CV',
   'ASST', 'EDU', 'WELL', 'DEC', 'RES', 'DND', 'BUCC',
 ] as const
