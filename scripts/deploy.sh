@@ -35,6 +35,14 @@ REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 TARGET="origin/develop"
 DRY_RUN=0
 
+# Resolve the orchestrator identity so the dashboard session name tracks the
+# live agent_id (marveen->noa cutover). env -> install .env -> fallback. This
+# MUST agree with fleet-supervisor.sh's DASH_SESSION=$MAIN_AGENT_ID; a mismatch
+# makes the supervisor miss the dashboard and spawn a duplicate node on :3420.
+MAIN_AGENT_ID="${MAIN_AGENT_ID:-$(grep -E '^MAIN_AGENT_ID=' "$REPO/.env" 2>/dev/null | head -1 | cut -d= -f2-)}"
+MAIN_AGENT_ID="${MAIN_AGENT_ID:-noa}"
+MAIN_AGENT_ID="${MAIN_AGENT_ID//[^a-zA-Z0-9_-]/}"
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --target)
@@ -412,12 +420,13 @@ fi
 echo
 
 # ---------------------------------------------------------------------------
-# Step 8: Planned-restart marker + restart marveen dashboard
+# Step 8: Planned-restart marker + restart the orchestrator dashboard
 # Write the marker FIRST to suppress the supervisor-sentinel noise alert.
 # Kill + new-session with the supervisor's curated PATH so supervisor does
-# not fight the new session. NEVER touch marveen-channels.
+# not fight the new session. NEVER touch the orchestrator channel session
+# (${MAIN_AGENT_ID}-channels).
 # ---------------------------------------------------------------------------
-step "8. Restart marveen dashboard"
+step "8. Restart $MAIN_AGENT_ID dashboard"
 MARKER="$REPO/store/planned-restart.marker"
 touch "$MARKER" || abort "cannot write planned-restart.marker"
 pass "planned-restart.marker written"
@@ -429,11 +438,11 @@ TMUXB="$(command -v tmux)"
 [ -n "$NODE" ]  || abort "node not found in PATH"
 [ -n "$TMUXB" ] || abort "tmux not found in PATH"
 
-env -u TMUX "$TMUXB" kill-session -t "=marveen" 2>/dev/null && echo "  killed existing marveen session" || echo "  no existing marveen session to kill"
-env -u TMUX "$TMUXB" new-session -d -s marveen -c "$REPO" \
+env -u TMUX "$TMUXB" kill-session -t "=$MAIN_AGENT_ID" 2>/dev/null && echo "  killed existing $MAIN_AGENT_ID session" || echo "  no existing $MAIN_AGENT_ID session to kill"
+env -u TMUX "$TMUXB" new-session -d -s "$MAIN_AGENT_ID" -c "$REPO" \
   "export PATH=\"$PATH_CURATED\" && exec $NODE dist/index.js" \
   || abort "tmux new-session failed"
-pass "marveen session started"
+pass "$MAIN_AGENT_ID session started"
 echo
 
 # Poll until server answers (max 40s)
@@ -527,11 +536,11 @@ try:
     with urllib.request.urlopen(req, timeout=5) as r:
         data = json.loads(r.read().decode())
         agents = data if isinstance(data, list) else data.get("agents", [])
-        marveen = next((a for a in agents if a.get("agent_id") == "marveen"), None)
-        if marveen:
-            print(str(marveen.get("channel_healthy", "?")).lower())
+        orch = next((a for a in agents if a.get("agent_id") == "$MAIN_AGENT_ID"), None)
+        if orch:
+            print(str(orch.get("channel_healthy", "?")).lower())
         else:
-            print("marveen-not-found")
+            print("$MAIN_AGENT_ID-not-found")
 except Exception as e:
     print(f"err: {e}")
 PY
@@ -605,5 +614,5 @@ echo "  verify  : PASS"
 echo ""
 echo "Post-deploy reminders:"
 echo "  - MCP delta? Recycle consumer agents whose MCP child predates the dist build (SKILL.md CONSUMER-AGENT MCP RESTART)"
-echo "  - Orchestrator pipe (marveen-channels) may need /mcp if Telegram replies are mute"
+echo "  - Orchestrator pipe (${MAIN_AGENT_ID}-channels) may need /mcp if Telegram replies are mute"
 echo "  - Report to Genesis with per-point evidence"

@@ -28,7 +28,7 @@ SERVE_PATH="/terminal-fleet"
 CRED_FILE="$REPO_ROOT/store/.ttyd-fleet-write-cred"
 WRITABLE=0
 # Default read-only view session; override with DEFAULT_SESSION env var.
-DEFAULT_SESSION="${DEFAULT_SESSION:-marveen}"
+DEFAULT_SESSION="${DEFAULT_SESSION:-noa}"
 
 for arg in "$@"; do
     case "$arg" in

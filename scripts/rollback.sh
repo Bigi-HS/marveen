@@ -67,7 +67,7 @@ set -euo pipefail
 # that takes production down.
 REPO="${ROLLBACK_REPO:-/home/domin/marveen}"
 BACKUP_ROOT="${ROLLBACK_BACKUP_ROOT:-/tmp/marveen-deploy-backups}"
-SESSION="${ROLLBACK_SESSION:-marveen}"
+SESSION="${ROLLBACK_SESSION:-noa}"
 DASHBOARD="${ROLLBACK_DASHBOARD:-http://localhost:3420}"
 
 # classify <dir> -> "<class>\t<detail>"
