@@ -11,7 +11,7 @@ if [ -f "$INSTALL_DIR/.env" ]; then
   export $(grep -v '^#' "$INSTALL_DIR/.env" | xargs)
 fi
 
-AGENT_ID="${1:-marveen}"
+AGENT_ID="${1:-noa}"
 CONTENT="$2"
 
 if [ -z "$CONTENT" ]; then

@@ -43,7 +43,7 @@ if [ -r "$INSTALL_DIR/scripts/lib/fleet-oauth-env.sh" ]; then
   FLEET_ROOT="$INSTALL_DIR" . "$INSTALL_DIR/scripts/lib/fleet-oauth-env.sh"
 fi
 CHANNEL_PROVIDER="${CHANNEL_PROVIDER:-telegram}"
-SESSION="${MAIN_AGENT_ID:-marveen}-channels"
+SESSION="${MAIN_AGENT_ID:-noa}-channels"
 
 # Resolve plugin ID from provider
 case "$CHANNEL_PROVIDER" in
@@ -195,7 +195,7 @@ done
 
 # Set agent name once the session is ready. (/remote-control dropped: the operator no
 # longer uses Remote Control.)
-_bot_name="${BOT_NAME:-${MAIN_AGENT_ID:-marveen}}"
+_bot_name="${BOT_NAME:-${MAIN_AGENT_ID:-noa}}"
 sleep 1
 $TMUX send-keys -t "=$SESSION:" "/name ${_bot_name}" Enter
 unset _bot_name

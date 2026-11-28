@@ -37,7 +37,7 @@ if [ ! -e "$SOURCE_PATH" ]; then
 fi
 
 read -p "  Melyik ágenshez importáljak? [marveen]: " AGENT_ID
-AGENT_ID=${AGENT_ID:-marveen}
+AGENT_ID=${AGENT_ID:-noa}
 
 echo ""
 echo -e "${BOLD}[2/4] Rendszer feltérképezése...${NC}"

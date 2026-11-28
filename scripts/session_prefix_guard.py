@@ -30,9 +30,9 @@ EXIT_OK = 0
 EXIT_VIOLATION = 1
 EXIT_UNMEASURABLE = 2
 
-# tmux's default main agent id, mirroring `${MAIN_AGENT_ID:-marveen}` in
+# tmux's default main agent id, mirroring `${MAIN_AGENT_ID:-noa}` in
 # scripts/channels.sh:46. Overridable so the guards follow a renamed fleet.
-DEFAULT_MAIN_AGENT_ID = 'marveen'
+DEFAULT_MAIN_AGENT_ID = 'noa'
 
 
 class Unmeasurable(Exception):

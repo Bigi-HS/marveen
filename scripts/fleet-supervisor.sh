@@ -237,7 +237,7 @@ log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [fleet-supervisor] $*" >&2; }
 # Explicit MAIN_AGENT_ID env wins (lets a dry-run target a sandbox id without
 # touching the live fleet); otherwise read the install .env; else fall back.
 MAIN_AGENT_ID="${MAIN_AGENT_ID:-$(grep -E '^MAIN_AGENT_ID=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)}"
-MAIN_AGENT_ID="${MAIN_AGENT_ID:-marveen}"
+MAIN_AGENT_ID="${MAIN_AGENT_ID:-noa}"
 MAIN_AGENT_ID="${MAIN_AGENT_ID//[^a-zA-Z0-9_-]/}"
 DASH_SESSION="$MAIN_AGENT_ID"
 CHAN_SESSION="${MAIN_AGENT_ID}-channels"
