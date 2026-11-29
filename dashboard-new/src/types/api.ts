@@ -69,6 +69,11 @@ export interface KanbanCard {
   /** Immutable taxonomy code `PREFIX-NNN` (e.g. `ENG-042`), or null when the card
    *  has no project. Assigned server-side at create (card cf0d1bfe S2). */
   code: string | null
+  /** Derived, display-only `<PROJECT>-<id>` label (e.g. `DASH-8c823cdc`), card
+   *  d24f63f0. Computed server-side from project + id (deriveCardLabel); NOT a
+   *  stored column. Optional because an older API response may omit it -- the
+   *  client falls back to deriveCardLabel(project, id). Empty project -> UNSORTED-<id>. */
+  label?: string
   parent_id: string | null
   due_date: number | null
   created_at: number

@@ -8,6 +8,7 @@ import { PriorityBadge } from '../PriorityBadge'
 import { KANBAN_COLUMN_LABEL } from '@/lib/status'
 import { agentDisplayName } from '@/lib/display-name'
 import { cardAgeSeconds, formatAge } from '@/lib/kanban'
+import { deriveCardLabel } from '@/lib/project'
 import { cn } from '@/lib/cn'
 import type { KanbanCard, KanbanStatus } from '@/types/api'
 
@@ -91,10 +92,13 @@ export function CardDrawer({ card, onClose }: { card: KanbanCard | null; onClose
             <X className="h-5 w-5" />
           </button>
 
-          {/* Code + status + age chips */}
+          {/* Label (derived <PROJECT>-<id>, card d24f63f0) + code + status + age chips */}
           <div className="flex flex-wrap items-center gap-2 pr-8">
+            <span className="font-mono text-[11px] text-text-muted">
+              {card.label ?? deriveCardLabel(card.project, card.id)}
+            </span>
             {card.code && (
-              <span className="font-mono text-[11px] text-text-muted">{card.code}</span>
+              <span className="font-mono text-[11px] text-text-muted/70">{card.code}</span>
             )}
             <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset', statusRing(card.status))}>
               {statusLabel(card.status)}

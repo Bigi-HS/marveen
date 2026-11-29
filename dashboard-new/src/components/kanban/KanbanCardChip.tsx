@@ -2,6 +2,7 @@ import { PriorityBadge } from '../PriorityBadge'
 import { truncate } from '@/lib/format'
 import { agentDisplayName } from '@/lib/display-name'
 import { cardAgeSeconds, isCardStale, formatAge } from '@/lib/kanban'
+import { deriveCardLabel } from '@/lib/project'
 import { cn } from '@/lib/cn'
 import type { KanbanCard } from '@/types/api'
 
@@ -28,10 +29,17 @@ export function KanbanCardChip({ card, onClick, nowSec }: { card: KanbanCard; on
             : 'border-border bg-bg-elevated hover:border-accent/50',
       )}
     >
-      {/* The immutable taxonomy code is the Boss-facing reference id (cf0d1bfe);
-          surface it so a card can be cited by code, not raw hex. */}
+      {/* Derived <PROJECT>-<id> label (card d24f63f0): the always-present,
+          Boss-legible reference id computed from project + id. Prefer the
+          server-sent label; fall back to deriving it client-side so an older API
+          response still renders a label (never raw hex alone). */}
+      <div className="mb-1 font-mono text-[10px] tabular-nums tracking-wide text-text-muted">
+        {card.label ?? deriveCardLabel(card.project, card.id)}
+      </div>
+      {/* The immutable taxonomy code (cf0d1bfe) is a distinct Boss-facing id; keep
+          it as a secondary reference only when it adds info beyond the label. */}
       {card.code && (
-        <div className="mb-1 font-mono text-[10px] tabular-nums tracking-wide text-text-muted">{card.code}</div>
+        <div className="mb-1 font-mono text-[10px] tabular-nums tracking-wide text-text-muted/70">{card.code}</div>
       )}
       <div className="text-sm text-text">{truncate(card.title, 60)}</div>
       <div className="mt-1.5 flex items-center justify-between gap-2">

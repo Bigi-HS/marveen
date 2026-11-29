@@ -4,7 +4,7 @@ import {
   listComments, addComment, listProjects, getCard, getChildCards, runInTransaction,
   InvalidTransitionError, InvalidStatusError, InvalidSortOrderError, HasActiveChildrenError,
   ParentNotFoundError, InvalidProjectError, assertProjectPresent,
-  patchTriage, TriageWeakenError,
+  patchTriage, TriageWeakenError, deriveCardLabel,
 } from '../../noa-kanban.js'
 import { getNoaDb } from '../../noa-memory.js'
 import { OWNER_NAME, BOT_NAME } from '../../config.js'
@@ -123,6 +123,19 @@ function queryCards(opts: {
   ).all(limit, offset)
 }
 
+/**
+ * Attach the DERIVED, display-only `<PROJECT>-<id>` label to each card row (card
+ * d24f63f0). The label is computed from the already-stored project + id -- it is
+ * NOT a stored column, so there is no migration and no truncation; existing cards
+ * get it automatically. Additive: every original column is preserved.
+ */
+function withDerivedLabel(rows: unknown[]): unknown[] {
+  return rows.map((row) => {
+    const card = row as { id: string; project: string | null }
+    return { ...card, label: deriveCardLabel(card.project, card.id) }
+  })
+}
+
 export interface AssigneeEntry {
   name: string
   type: 'owner' | 'bot' | 'agent'
@@ -193,7 +206,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       cards = queryCards({ statusFilter: statusParam, limit, offset })
     }
 
-    json(res, cards)
+    json(res, withDerivedLabel(cards))
     return true
   }
 
