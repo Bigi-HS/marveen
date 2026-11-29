@@ -65,6 +65,21 @@ describe('CardDrawer (DASH-034, AC-F0-9)', () => {
     expect(screen.getByText('ENG-042')).toBeInTheDocument()
   })
 
+  it('shows the server-sent derived <PROJECT>-<id> label (card d24f63f0)', () => {
+    render(<CardDrawer card={card({ id: '8c823cdc', project: 'DASH', label: 'DASH-8c823cdc' })} onClose={() => {}} />)
+    expect(screen.getByText('DASH-8c823cdc')).toBeInTheDocument()
+  })
+
+  it('derives the label client-side when the API omits it (older response)', () => {
+    render(<CardDrawer card={card({ id: '8c823cdc', project: 'DASH' })} onClose={() => {}} />)
+    expect(screen.getByText('DASH-8c823cdc')).toBeInTheDocument()
+  })
+
+  it('falls back to UNSORTED-<id> when the card has no project', () => {
+    render(<CardDrawer card={card({ id: '8c823cdc', project: null })} onClose={() => {}} />)
+    expect(screen.getByText('UNSORTED-8c823cdc')).toBeInTheDocument()
+  })
+
   it('shows the card description', () => {
     render(<CardDrawer card={card({ description: 'Some details here' })} onClose={() => {}} />)
     expect(screen.getByText('Some details here')).toBeInTheDocument()

@@ -82,6 +82,24 @@ describe('KanbanBoard (AC-F0-7..9)', () => {
     expect(screen.getByText('ENG-042')).toBeInTheDocument()
   })
 
+  it('shows the derived <PROJECT>-<id> label on a card chip (card d24f63f0)', () => {
+    render(<KanbanBoard cards={[card({ id: '8c823cdc', title: 'Labeled', project: 'DASH', label: 'DASH-8c823cdc' })]} />)
+    expect(screen.getByText('DASH-8c823cdc')).toBeInTheDocument()
+  })
+
+  it('derives the label for a chip when the API omits it, with UNSORTED fallback for no project', () => {
+    render(
+      <KanbanBoard
+        cards={[
+          card({ id: '8c823cdc', title: 'Derived', project: 'OPS' }),
+          card({ id: 'deadbeef', title: 'Uncategorized', project: null }),
+        ]}
+      />,
+    )
+    expect(screen.getByText('OPS-8c823cdc')).toBeInTheDocument()
+    expect(screen.getByText('UNSORTED-deadbeef')).toBeInTheDocument()
+  })
+
   it('toggles to the project-grouped view and back to status', () => {
     render(
       <KanbanBoard

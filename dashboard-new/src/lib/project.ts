@@ -34,3 +34,26 @@ export const PROJECT_LANES = CARD_PROJECTS.filter(
 
 /** Header label for the uncategorized (null / non-canonical) project lane. */
 export const PROJECT_GROUP_OTHER_LABEL = 'Egyéb'
+
+/**
+ * Prefix for the derived display label when a card has no project (card
+ * d24f63f0). Not a canonical taxonomy value -- just the uncategorized bucket name
+ * (the same case the "Egyéb" lane renders). Mirrors the server UNSORTED_LABEL_PREFIX.
+ */
+export const UNSORTED_LABEL_PREFIX = 'UNSORTED'
+
+/**
+ * Derive the human-legible `<PROJECT>-<id>` display label for a card (card
+ * d24f63f0, Boss TG7471). Example: project=DASH, id=8c823cdc -> `DASH-8c823cdc`.
+ *
+ * Mirror of the server-side deriveCardLabel (src/noa-kanban.ts). The API already
+ * sends a `label` field; this client-side fallback lets the dashboard render the
+ * label even against an older API response that omits it. Display-only: computed
+ * from project + id, never truncates the id. A null/undefined/blank project
+ * yields `UNSORTED-<id>`; the prefix is upper-cased for canonical casing.
+ */
+export function deriveCardLabel(project: string | null | undefined, id: string): string {
+  const prefix =
+    project != null && project.trim() !== '' ? project.trim().toUpperCase() : UNSORTED_LABEL_PREFIX
+  return `${prefix}-${id}`
+}

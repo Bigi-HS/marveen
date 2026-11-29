@@ -187,6 +187,32 @@ export function assertProjectPresent(project: string | null | undefined): string
   return normalizeProject(project)!
 }
 
+// Prefix used for the derived display label when a card has no project (card
+// d24f63f0). It is NOT a canonical taxonomy value -- just a human-legible
+// bucket name for the uncategorized case, mirroring the dashboard "Egyéb" lane.
+export const UNSORTED_LABEL_PREFIX = 'UNSORTED'
+
+/**
+ * Derive the human-legible display label `<PROJECT>-<id>` for a card (card
+ * d24f63f0, Boss TG7471). Example: project=DASH, id=8c823cdc -> `DASH-8c823cdc`.
+ *
+ * This is a DISPLAY-ONLY derivation, NOT a stored column: it is computed from the
+ * already-persisted `project` + `id`, so every existing card gets it for free and
+ * nothing truncates the id (no char-limit). It is DISTINCT from `code`
+ * (PREFIX-NNN sequence): the label embeds the raw hex id, so a card can always be
+ * cited unambiguously even before/without a code.
+ *
+ * Fallback: a null/undefined/blank project yields `UNSORTED-<id>` -- the same
+ * uncategorized convention the dashboard already uses for the "Egyéb" lane. The
+ * project is upper-cased so the prefix is canonical regardless of stored casing.
+ */
+export function deriveCardLabel(project: string | null | undefined, id: string): string {
+  const prefix = project != null && String(project).trim() !== ''
+    ? String(project).trim().toUpperCase()
+    : UNSORTED_LABEL_PREFIX
+  return `${prefix}-${id}`
+}
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
