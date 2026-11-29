@@ -22,8 +22,10 @@ const SRC = join(__dirname, '..', 'web')
 // The ORIGINAL inline rule, restated INDEPENDENTLY here (the code that lived in
 // classifyDiffRisk before the extraction): high if any high-tag, else medium if
 // any medium-tag, else low. levelForTags must equal this for every tag subset.
+// detector-dod (card 84b89210) is a medium DoD-applicability flag -- it routes to
+// the thor seat, not chad, but max-wins level-wise it sits with the medium tags.
 const HIGH: readonly Tag[] = ['security', 'credential', 'destructive']
-const MEDIUM: readonly Tag[] = ['input-parsing', 'exec']
+const MEDIUM: readonly Tag[] = ['input-parsing', 'exec', 'detector-dod']
 function originalInlineRule(tags: readonly Tag[]): RiskLevel {
   if (tags.some((t) => HIGH.includes(t))) return 'high'
   if (tags.some((t) => MEDIUM.includes(t))) return 'medium'
@@ -41,9 +43,9 @@ function allTagSubsets(): Tag[][] {
 }
 
 describe('levelForTags extraction -- verbatim equivalence (chad obligation a)', () => {
-  it('matches the original inline rule for EVERY tag subset (2^5)', () => {
+  it('matches the original inline rule for EVERY tag subset (2^6)', () => {
     const subsets = allTagSubsets()
-    expect(subsets).toHaveLength(32)
+    expect(subsets).toHaveLength(64)
     for (const subset of subsets) {
       expect(levelForTags(subset)).toBe(originalInlineRule(subset))
     }
