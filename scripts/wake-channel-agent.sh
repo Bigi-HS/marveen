@@ -25,7 +25,7 @@ AGENT_NAME="${1:-}"
 # SECURITY GATE: allowlist -- never accept agent-name from untrusted input.
 # Mirrors the channel-agent set in fleet-supervisor ensure_channel_watchdogs.
 # gelim/inkwell excluded until they have watchdog scripts (card 3d36c13a).
-ALLOWED="forge chad thor claudia bigben hibiki devil-advocate bond scout gyore percy buster blackbart servo-skull"
+ALLOWED="forge chad thor claudia hibiki devil-advocate bond scout gyore percy buster servo-skull"
 
 valid=0
 for a in $ALLOWED; do
