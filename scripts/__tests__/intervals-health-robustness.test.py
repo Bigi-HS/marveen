@@ -32,11 +32,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 _HERE = Path(__file__).resolve().parent
 _SCRIPTS = _HERE.parent
@@ -279,6 +281,27 @@ class ShouldAlertCadenceTest(unittest.TestCase):
         a = watchdog._stale_signature({"hrv": ["2026-11-24"], "sleep_hours": ["2026-11-24"]})
         b = watchdog._stale_signature({"sleep_hours": ["2026-11-24"], "hrv": ["2026-11-24"]})
         self.assertEqual(a, b)
+
+
+# --- 5. inter-agent recipient default is the post-cutover main agent ----------
+class MainAgentDefaultTest(unittest.TestCase):
+    """Post-cutover the main agent id is `noa`. With MAIN_AGENT_ID unset the watchdog
+    must address its inter-agent alert to `noa`, NOT the pre-cutover `marveen` (which
+    routes to a dead agent-marveen session and hard-fails at 6h TTL as noise)."""
+
+    def _reload_with_env(self, env: dict) -> object:
+        with mock.patch.dict(os.environ, env, clear=False):
+            if "MAIN_AGENT_ID" not in env:
+                os.environ.pop("MAIN_AGENT_ID", None)
+            return _load("intervals_health_staleness_watchdog_reload", _WATCHDOG)
+
+    def test_default_recipient_is_noa_when_env_unset(self):
+        mod = self._reload_with_env({})
+        self.assertEqual(mod.MAIN_AGENT, "noa")
+
+    def test_env_override_still_honored(self):
+        mod = self._reload_with_env({"MAIN_AGENT_ID": "someone-else"})
+        self.assertEqual(mod.MAIN_AGENT, "someone-else")
 
 
 if __name__ == "__main__":
