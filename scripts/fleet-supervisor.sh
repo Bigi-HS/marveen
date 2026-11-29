@@ -586,6 +586,20 @@ launch_channels() {
   backoff_note_launch channels
   log "channels: launched scripts/channels.sh (session $CHAN_SESSION)"
 }
+# Cron-independent keeper for the meta-supervisor-guard. WSL cron is dead, so the
+# */5 crontab guard never fires; the keeper (scripts/meta-supervisor-keeper.sh) is
+# a standalone flock-guarded loop that runs the guard. Relaunch it if absent --
+# the keeper's own flock makes a double-launch a no-op. Mutual watchdog: the
+# keeper relaunches THIS supervisor when it dies, and vice versa (card SUPKEEP).
+ensure_keeper() {
+  pgrep -f "scripts/meta-supervisor-keeper.sh" >/dev/null 2>&1 && return 0
+  if [ "$DRY_RUN" -eq 1 ]; then log "DRY-RUN would: start meta-supervisor-keeper.sh"; return 0; fi
+  _consume_fresh_start || { log "meta-supervisor-keeper: fresh-start cap reached, will retry next tick"; return 0; }
+  setsid nohup bash "$INSTALL_DIR/scripts/meta-supervisor-keeper.sh" \
+    >> "$STORE/meta-supervisor-keeper.log" 2>&1 </dev/null 9>&- &
+  disown 2>/dev/null || true
+  log "meta-supervisor-keeper: relaunched (was absent)"
+}
 ensure_dave_watchdog() {
   pgrep -f "scripts/dave-watchdog.sh" >/dev/null 2>&1 && return 0
   if [ -x "$INSTALL_DIR/scripts/dave-watchdog.sh" ]; then
@@ -2078,6 +2092,14 @@ tick() {
   #     or byte-stale. Session-independent firewall against the fleet-freeze pattern
   #     (OPS-207 / 5344f42b). Must run before any agent launch to ensure hooks fire.
   guard_presence_check
+
+  # 0c) META-SUPERVISOR KEEPER -- cron-independent watchdog-of-the-watchdog.
+  #     WSL cron is dead so the */5 meta-supervisor-guard crontab entry never
+  #     fires. The keeper is a standalone flock-guarded loop that runs the guard
+  #     check; here we relaunch it if absent. Mutual watchdog: the keeper revives
+  #     US if we die, we revive the keeper if it dies -- so as long as either is
+  #     alive, both are. Card SUPKEEP.
+  ensure_keeper
 
   # 1) DASHBOARD
   settle_check dashboard dash_alive
