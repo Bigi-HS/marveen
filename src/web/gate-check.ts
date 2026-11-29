@@ -11,12 +11,15 @@
 //
 // See store/specs/merge-gate-enforcement.md (card fa11eb63).
 
-export const GATE_REVIEWERS = ['thor', 'gauge', 'dave', 'chad', 'design'] as const
+export const GATE_REVIEWERS = ['thor', 'dave', 'chad', 'design'] as const
 export type Reviewer = (typeof GATE_REVIEWERS)[number]
 
-// QA seat is normally held by thor. Set GATE_QA_SEAT env to substitute
-// (e.g. 'gauge') without touching any other reviewer logic. The default keeps
-// all existing tests green -- tests that don't set the env see 'thor'.
+// QA seat is normally held by thor. Set GATE_QA_SEAT env to substitute a
+// reviewer that is IN the allowlist above, without touching any other reviewer
+// logic. getQaSeat only honors an allowlisted seat, so a GATE_QA_SEAT pointing
+// at a non-allowlisted value (e.g. the retired gauge agent) falls back to thor.
+// The default keeps all existing tests green -- tests that don't set the env
+// see 'thor'.
 export function getQaSeat(): Reviewer {
   const seat = process.env.GATE_QA_SEAT
   if (seat && (GATE_REVIEWERS as readonly string[]).includes(seat)) {
