@@ -236,7 +236,7 @@ export function requiredReviewers(
 // post-recusal). See store/specs/v2-gate-risk-matrix.md.
 // ---------------------------------------------------------------------------
 
-export const RISK_TAGS = ['security', 'credential', 'destructive', 'input-parsing', 'exec'] as const
+export const RISK_TAGS = ['security', 'credential', 'destructive', 'input-parsing', 'exec', 'detector-dod'] as const
 export type Tag = (typeof RISK_TAGS)[number]
 export const RISK_LEVELS = ['low', 'medium', 'high'] as const
 export type RiskLevel = (typeof RISK_LEVELS)[number]
@@ -283,6 +283,40 @@ function isCredentialPath(f: string): boolean {
 export function pathTags(filename: string): Tag[] {
   if (!isSecuritySensitivePath(filename)) return []
   return [isCredentialPath(filename) ? 'credential' : 'security']
+}
+
+// ---------------------------------------------------------------------------
+// detector-dod path flag (card 84b89210).
+//
+// The `detector-dod` skill (seed-skills/detector-dod) defines a 4-item
+// Definition-of-Done for any new detector / monitor / guard / health-check /
+// watchdog / keeper, but NO gate rule auto-flagged PRs touching that fleet
+// infrastructure, so DoD-applicable PRs (scripts/fleet-supervisor.sh,
+// scripts/*-watchdog*, scripts/*-guard*, scripts/*-keeper*) merged without the
+// checklist being surfaced to the reviewer.
+//
+// Unlike the security path/content tags, `detector-dod` is NOT a security sink:
+// it does NOT add chad. It is a DoD-APPLICABILITY flag that routes to the
+// EXISTING thor (qa) seat -- always present, always owned -- making the DoD
+// explicit and surfaced (see requiredSeatsForRisk). This deliberately does NOT
+// introduce a brand-new required seat with no live owner (card b77c9a31's
+// design-seat dead-end class). Conservative, path-based, over-match-safe: a false
+// positive only reminds thor to apply a checklist thor already reviews for.
+export function isDetectorPath(filename: string): boolean {
+  if (typeof filename !== 'string' || filename.length === 0) return false
+  const f = filename.toLowerCase()
+  // Only the fleet scripts/ infra dir is auto-flagged (conservative scope).
+  if (f === 'scripts/fleet-supervisor.sh') return true
+  if (!f.startsWith('scripts/')) return false
+  const base = f.split('/').pop() ?? f
+  if (base.includes('-watchdog') || base.includes('-guard') || base.includes('-keeper')) return true
+  return false
+}
+
+// detector-dod path tag. Emitted iff isDetectorPath; the single tag mirrors the
+// pathTags/contentTags shape so it flows through classifyDiffRisk into risk_tags.
+export function detectorPathTags(filename: string): Tag[] {
+  return isDetectorPath(filename) ? ['detector-dod'] : []
 }
 
 // Content-tag signals, matched against ADDED lines only (so removing a dangerous
@@ -340,7 +374,10 @@ export function contentTags(addedLines: string[]): Tag[] {
 }
 
 const HIGH_TAGS: readonly Tag[] = ['security', 'credential', 'destructive']
-const MEDIUM_TAGS: readonly Tag[] = ['input-parsing', 'exec']
+// `detector-dod` (card 84b89210) is a medium DoD-applicability flag -- it marks a
+// detector/watchdog PR that must satisfy the Definition-of-Done checklist, not a
+// security sink. It routes to the existing thor seat (requiredSeatsForRisk), not chad.
+const MEDIUM_TAGS: readonly Tag[] = ['input-parsing', 'exec', 'detector-dod']
 
 // The tag -> risk-level rule (max-wins). Extracted as the SINGLE SOURCE of the
 // level derivation (card c81ce4bf): both classifyDiffRisk (diff-derived tags)
@@ -362,6 +399,7 @@ export function classifyDiffRisk(files: PrFileDiff[]): DiffRisk {
   let unknown = files.length === 0
   for (const f of files) {
     for (const t of pathTags(f.filename)) tags.add(t)
+    for (const t of detectorPathTags(f.filename)) tags.add(t)
     if (!f.patchPresent) {
       unknown = true
     } else {
@@ -385,7 +423,13 @@ export function requiredSeatsForRisk(
   hasUxReviewLabel?: boolean,
 ): Reviewer[] {
   const qa = getQaSeat()
-  const base: Reviewer[] = (risk.tags.length > 0 || risk.unknown) ? [qa, 'dave', 'chad'] : [qa, 'dave']
+  // `detector-dod` (card 84b89210) routes to the qa (thor) seat -- ALWAYS in the
+  // floor -- so it must NOT trip the chad trigger on its own. Chad fires for any
+  // SECURITY-relevant tag (security/credential/destructive/input-parsing/exec) or
+  // unknown content, exactly as before. The detector-dod tag makes the DoD
+  // checklist explicit and surfaced for thor; it never adds a new/unowned seat.
+  const chadTags = risk.tags.filter((t) => t !== 'detector-dod')
+  const base: Reviewer[] = (chadTags.length > 0 || risk.unknown) ? [qa, 'dave', 'chad'] : [qa, 'dave']
   if (uiTouched || hasUxReviewLabel) base.push('design')
   return base
 }
@@ -499,9 +543,12 @@ export function riskForPrInfo(info: GithubPrInfo): DiffRisk {
     return classifyDiffRisk(info.fileDiffs)
   }
   const tags = new Set<Tag>()
-  for (const f of info.files) for (const t of pathTags(f)) tags.add(t)
+  for (const f of info.files) {
+    for (const t of pathTags(f)) tags.add(t)
+    for (const t of detectorPathTags(f)) tags.add(t)
+  }
   const tagList = [...tags].sort()
-  return { tags: tagList, level: tagList.length > 0 ? 'high' : 'low', unknown: false }
+  return { tags: tagList, level: levelForTags(tagList), unknown: false }
 }
 
 // -- SHA-drift auto-notify detector (card 1d1a856e) --------------------------------
