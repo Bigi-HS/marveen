@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveFromPath } from '../platform.js'
 import { logger } from '../logger.js'
-import { MAIN_AGENT_ID } from '../config.js'
+import { MAIN_AGENT_ID, canonicalAgentId } from '../config.js'
 import { shouldHoldProactiveWork } from './fleet-pause-enforcer.js'
 import { readAgentDisplayName } from './agent-config.js'
 import {
@@ -254,8 +254,13 @@ export function startMessageRouter(): NodeJS.Timeout {
       // The main agent runs in `${MAIN_AGENT_ID}-channels`, not `agent-${name}`,
       // so agentSessionName() would miss it and strand every sub-agent → main
       // message as pending forever. Mirror the scheduler's session resolution.
-      const isMainAgent = msg.to_agent === MAIN_AGENT_ID
-      const session = isMainAgent ? MAIN_CHANNELS_SESSION : agentSessionName(msg.to_agent)
+      // Defense-in-depth for rows that bypassed createAgentMessage's normalizer
+      // (e.g. a direct coordinator DB insert): resolve a legacy main-agent id
+      // (marveen -> noa) so it routes to MAIN_CHANNELS_SESSION instead of the
+      // non-existent agent-marveen session (card 1413cd3e).
+      const toCanonical = canonicalAgentId(msg.to_agent)
+      const isMainAgent = toCanonical === MAIN_AGENT_ID
+      const session = isMainAgent ? MAIN_CHANNELS_SESSION : agentSessionName(toCanonical)
 
       let sessionExists = false
       try {
