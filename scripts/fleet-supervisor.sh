@@ -1067,6 +1067,51 @@ check_zepp_freshness() {
   ( cd "$INSTALL_DIR" && python3 "$poller" ) >> "$STORE/zepp-freshness-check.log" 2>&1 || true
 }
 
+# Intervals.icu health fetcher (card HEALTH-REFETCH, FIX 2). The nightly crontab
+# never fired (dead WSL cron), so the only reliable scheduler is this reboot-safe
+# supervisor loop. This tick runs the fetcher, which UNCONDITIONALLY re-pulls the
+# trailing WINDOW_DAYS window every run -- a day first stored as a morning partial
+# (steps=29, hrv NULL, sleep=0) is overwritten once intervals.icu enriches it hours
+# later. Self-throttled to 3h (health data finalizes slowly; hourly re-pulls add no
+# value and spend API quota). GET-only + reads store/.intervals-config (never .env).
+check_intervals_health_fetch() {
+  local fetcher="$INSTALL_DIR/scripts/intervals_health_fetcher.py"
+  [ -f "$fetcher" ] || return 0
+  local state_file="$STATE_DIR/intervals-health-fetch.ts"
+  if [ -f "$state_file" ]; then
+    local last_run age
+    last_run=$(cat "$state_file" 2>/dev/null || echo 0)
+    age=$(( $(date +%s) - last_run ))
+    [ "$age" -lt 10800 ] && return 0   # throttle: 3h
+  fi
+  date +%s > "$state_file"
+  if [ "$DRY_RUN" -eq 1 ]; then log "DRY-RUN would: intervals_health_fetcher.py"; return 0; fi
+  ( cd "$INSTALL_DIR" && python3 "$fetcher" ) >> "$STORE/intervals-health-fetch.log" 2>&1 || true
+}
+
+# Intervals.icu per-field staleness watchdog (card HEALTH-REFETCH, FIX 2 + FIX 3).
+# The fetcher re-pulls the window, so a field that is STILL NULL past the ~36h
+# finalization window means the upstream sync (watch -> intervals.icu) is stuck, not
+# a fetch miss. This tick runs the watchdog, which alerts PER FIELD (incl. SLEEP and
+# HRV) and re-alerts once per day while any field stays stale. Only when the
+# dashboard is up so the inter-agent alert can actually deliver. Self-throttled to
+# 6h (the finalization window is slow; no need to re-check each tick). Read-only.
+check_intervals_health_staleness() {
+  local watchdog="$INSTALL_DIR/scripts/intervals-health-staleness-watchdog.py"
+  [ -f "$watchdog" ] || return 0
+  dash_alive || return 0
+  local state_file="$STATE_DIR/intervals-health-staleness.ts"
+  if [ -f "$state_file" ]; then
+    local last_run age
+    last_run=$(cat "$state_file" 2>/dev/null || echo 0)
+    age=$(( $(date +%s) - last_run ))
+    [ "$age" -lt 21600 ] && return 0   # throttle: 6h
+  fi
+  date +%s > "$state_file"
+  if [ "$DRY_RUN" -eq 1 ]; then log "DRY-RUN would: intervals-health-staleness-watchdog.py"; return 0; fi
+  ( cd "$INSTALL_DIR" && python3 "$watchdog" ) >> "$STORE/intervals-health-staleness.log" 2>&1 || true
+}
+
 # n8n -> WSL2 dashboard bridge (card e4d64187). Windows-side n8n cannot reach
 # 127.0.0.1:3420 (WSL2 loopback, PR#325 boot-hardening). Forwarder binds 0.0.0.0:3422
 # inside WSL2. Pure Python3 stdlib, no socat needed. URL written to store/n8n-kanban-url.txt.
@@ -2118,6 +2163,10 @@ tick() {
   check_hc_transform_drift
   # 16d) ZEPP FRESHNESS SURFACING (poll /api/health/zepp/freshness, surface alert:true -- WELL-022, card 7e1f6628)
   check_zepp_freshness
+  # 16e) INTERVALS HEALTH FETCH (reboot-safe cron replacement; re-pull trailing window every 3h -- card HEALTH-REFETCH)
+  check_intervals_health_fetch
+  # 16f) INTERVALS HEALTH STALENESS (per-field stuck-sync alert incl. sleep+HRV, daily re-alert -- card HEALTH-REFETCH)
+  check_intervals_health_staleness
   # 17) N8N KANBAN BRIDGE (Windows-side n8n -> WSL2 dashboard API forwarder -- card e4d64187)
   ensure_n8n_kanban_bridge
   # 18) FLEET WEDGE SWEEP (~5min interval; OPS/96ef336a): classify all agents,
