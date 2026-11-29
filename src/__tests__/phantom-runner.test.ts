@@ -9,12 +9,14 @@ import {
   computeWaves,
   buildPhantomPrompt,
   evaluatePhantomResults,
+  verifyPhantomResults,
   PHANTOM_RESULT_SCHEMA,
   DEFAULT_PHANTOM_MODEL,
   type ExecutionPlan,
 } from '../phantom/runner.js'
 import type { ParsedTask } from '../phantom/manifest-parse.js'
 import type { PhantomResult } from '../phantom/gate-readiness.js'
+import type { ExternalGitFacts } from '../phantom/external-verify.js'
 
 // Minimal raw manifest task (the executor schema fields). Optional fields
 // default in parseManifestTask (depends_on=[], conflicts_with=[], parallel=true).
@@ -59,6 +61,24 @@ describe('planManifest', () => {
     expect(plan.schema).toBe(PHANTOM_RESULT_SCHEMA)
     expect(plan.waves).toEqual([['x']])
     expect(plan.conflicts).toEqual([])
+    expect(plan.openPrCollisions).toEqual([])
+  })
+
+  // Card adca42e4 (PH-AC3): the collision-map extends to currently-open PRs.
+  it('flags a batch item that overlaps a currently-open PR file', () => {
+    const plan = okPlan(planManifest(
+      [raw({ id: 'a', files_touched: ['src/web/App.tsx'] })],
+      { openPrFiles: [{ branch: 'feat/nav', files: ['src/web/App.tsx'] }] },
+    ))
+    expect(plan.openPrCollisions).toEqual([{ task: 'a', branch: 'feat/nav', file: 'src/web/App.tsx' }])
+  })
+
+  it('does not flag a batch item disjoint from all open PRs', () => {
+    const plan = okPlan(planManifest(
+      [raw({ id: 'a', files_touched: ['src/a.ts'] })],
+      { openPrFiles: [{ branch: 'feat/other', files: ['src/other.ts'] }] },
+    ))
+    expect(plan.openPrCollisions).toEqual([])
   })
 
   it('does NOT leak the raw body field onto the planned task (prompt only)', () => {
@@ -222,5 +242,64 @@ describe('evaluatePhantomResults', () => {
     const out = evaluatePhantomResults([{ ...base, key: 'mystery' }], tasks)
     expect(out[0].decision.gateReady).toBe(false)
     expect(out[0].decision.overrun).toEqual(['src/a.ts'])
+  })
+})
+
+describe('verifyPhantomResults (self-report + independent external git)', () => {
+  const base: PhantomResult = {
+    key: 'a',
+    baseConfirmed: true,
+    commitCount: 1,
+    filesChanged: ['src/a.ts'],
+    typecheck: 'pass',
+    tests: 'pass (src/a.test.ts)',
+    mainCheckoutClean: true,
+    pushed: true,
+  }
+  const tasks = [{ id: 'a', files_touched: ['src/a.ts'] }]
+
+  const facts = (over: Partial<ExternalGitFacts> = {}): ExternalGitFacts => ({
+    branch: 'eng/eph-a',
+    commitCount: 1,
+    filesChanged: ['src/a.ts'],
+    mainStatusPorcelain: '',
+    localDevelopSha: 'x',
+    originDevelopSha: 'x',
+    ...over,
+  })
+
+  it('gates a result only when BOTH self-report and external git are clean', () => {
+    const out = verifyPhantomResults([base], tasks, new Map([['a', facts()]]))
+    expect(out[0].gateReady).toBe(true)
+    expect(out[0].blockers).toEqual([])
+  })
+
+  it('fails closed when no external git facts are available (self-report alone never gates)', () => {
+    const out = verifyPhantomResults([base], tasks, new Map())
+    expect(out[0].gateReady).toBe(false)
+    expect(out[0].external).toBeNull()
+    expect(out[0].blockers.some(b => /failing closed/.test(b))).toBe(true)
+  })
+
+  it('rejects a clean-looking self-report that external git contradicts (lie caught)', () => {
+    // Self-report says mainCheckoutClean=true + 1 commit; external git disagrees.
+    const out = verifyPhantomResults(
+      [base],
+      tasks,
+      new Map([['a', facts({ commitCount: 3, mainStatusPorcelain: ' M src/leak.ts\n' })]]),
+    )
+    expect(out[0].gateReady).toBe(false)
+    expect(out[0].blockers.some(b => /^external:/.test(b))).toBe(true)
+  })
+
+  it('surfaces both legs of blockers labelled by source', () => {
+    const out = verifyPhantomResults(
+      [{ ...base, typecheck: 'fail' }],
+      tasks,
+      new Map([['a', facts({ filesChanged: [] })]]),
+    )
+    expect(out[0].gateReady).toBe(false)
+    expect(out[0].blockers.some(b => /^self-report:/.test(b))).toBe(true)
+    expect(out[0].blockers.some(b => /^external:/.test(b))).toBe(true)
   })
 })

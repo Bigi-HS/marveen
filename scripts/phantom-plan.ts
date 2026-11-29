@@ -14,6 +14,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { planManifest, DEFAULT_PHANTOM_MODEL } from '../src/phantom/runner.js'
+import { observeOpenPrFiles } from '../src/phantom/external-verify.js'
 
 function readManifestDir(dir: string): unknown[] {
   const files = readdirSync(dir).filter(f => f.endsWith('.json')).sort()
@@ -47,10 +48,34 @@ function main(argv: string[]): number {
     return 2
   }
 
-  const plan = planManifest(rawTasks, { repo, model })
+  // Card adca42e4 (PH-AC3): extend the collision-map to currently-open PRs.
+  // The caller passes the open-PR branch names (comma-separated) via
+  // PHANTOM_OPEN_PR_BRANCHES; we observe each branch's files independently
+  // (git diff --name-only origin/develop..origin/<branch>). Any batch item that
+  // overlaps an open PR is surfaced in plan.openPrCollisions. A git failure here
+  // must NOT silently drop the guard -- fail the plan loudly.
+  const openPrEnv = (process.env.PHANTOM_OPEN_PR_BRANCHES ?? '').trim()
+  const openPrBranches = openPrEnv ? openPrEnv.split(',').map(s => s.trim()).filter(Boolean) : []
+  let openPrFiles
+  try {
+    openPrFiles = openPrBranches.length > 0 ? observeOpenPrFiles(repo, openPrBranches) : []
+  } catch (err) {
+    process.stderr.write(`phantom-plan: failed to observe open-PR files: ${err instanceof Error ? err.message : String(err)}\n`)
+    return 2
+  }
+
+  const plan = planManifest(rawTasks, { repo, model, openPrFiles })
   if (!plan.ok) {
     process.stderr.write('phantom-plan: manifest invalid:\n  ' + plan.errors.join('\n  ') + '\n')
     return 1
+  }
+
+  if (plan.openPrCollisions.length > 0) {
+    process.stderr.write(
+      'phantom-plan: WARNING -- PH-AC3 open-PR collision(s) detected (re-plan: merge-into-one or serialise behind the landing PR):\n' +
+        plan.openPrCollisions.map(c => `  task ${c.task} overlaps open PR ${c.branch} on ${c.file}`).join('\n') +
+        '\n',
+    )
   }
 
   process.stdout.write(JSON.stringify(plan, null, 2) + '\n')
