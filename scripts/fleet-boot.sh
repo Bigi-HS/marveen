@@ -31,4 +31,12 @@ echo "$(date '+%Y-%m-%d %H:%M:%S') [fleet-boot] WSL boot -- scheduling fleet-sup
   nohup bash "$INSTALL_DIR/scripts/fleet-supervisor.sh" >> "$LOG" 2>&1
 ) >/dev/null 2>&1 &
 disown 2>/dev/null || true
+
+# Cron-independent keeper for the meta-supervisor-guard (WSL cron is dead, so the
+# */5 crontab entry never fires). Mutual watchdog with the supervisor: whichever
+# is alive resurrects the other. Its own flock makes a double-launch a no-op.
+setsid nohup bash "$INSTALL_DIR/scripts/meta-supervisor-keeper.sh" \
+  >> "$INSTALL_DIR/store/meta-supervisor-keeper.log" 2>&1 </dev/null &
+disown 2>/dev/null || true
+
 exit 0
