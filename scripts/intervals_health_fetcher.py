@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """Intervals.icu free personal API -> noa.db health_data table.
-Nightly 06:30, backfills last 7 days if missing.
+Nightly + intraday, UNCONDITIONALLY re-pulls a trailing WINDOW_DAYS window on
+every run; only days OLDER than the window are skipped once stored.
+
+Why the whole window, not just missing/incomplete days (card HEALTH-REFETCH):
+intervals.icu ENRICHES a day's wellness for 1-2+ days after it first appears as
+the tracker syncs late -- a morning partial (e.g. steps=29, hrv=NULL, sleep=0h)
+is later replaced upstream by the full day (steps=2072, hrv=85, sleep=8.5h with
+deep/rem/light stages). The old "skip any day that already has a row" froze that
+morning partial forever, and even a "re-fetch only if a core field is NULL"
+heuristic misses it -- steps=29 is non-NULL, so the row looks "complete" while the
+real value is 2072. So within the trailing window we re-pull FULL wellness (steps,
+sleep incl. stages, restingHR, HRV, SpO2) AND activities every run via the
+idempotent INSERT OR REPLACE upsert, overwriting whatever partial landed earlier.
 
 Chad SEC conditions (card 09d0ff28, CONDITIONAL PASS):
   C1. Credentials from store/.intervals-config (chmod 0600) -- NEVER .env.
@@ -16,6 +28,13 @@ ROOT    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONF    = os.path.join(ROOT, 'store/.intervals-config')
 DB_PATH = os.path.join(ROOT, 'store/noa.db')
 BASE    = 'https://intervals.icu/api/v1'
+
+# Trailing window (days) that is re-pulled IN FULL on every run, regardless of
+# whether a row already exists. intervals.icu keeps enriching a day's wellness
+# (sleep stages, full-day steps, HRV) for 1-2+ days after it first appears, so a
+# day is only safe to "freeze" (skip once stored) once it has fallen out of this
+# window. Default 7; must be >= 1.
+WINDOW_DAYS = 7
 
 # C3 -- fields stripped from every activity object before any processing or storage.
 # Intervals.icu may include map/polyline/latlng/streams in activity JSON.
@@ -137,6 +156,27 @@ def _date_range(today: date, since: date | None, days: int) -> list[str]:
     return [(start + timedelta(days=i)).isoformat() for i in range(n)]
 
 
+def _window_start(today: date, window_days: int = WINDOW_DAYS) -> date:
+    """Oldest day still inside the trailing re-pull window (inclusive)."""
+    return today - timedelta(days=window_days - 1)
+
+
+def _should_refetch(d: str, today: date, row_exists: bool,
+                    window_days: int = WINDOW_DAYS) -> bool:
+    """Decide whether day `d` must be (re-)fetched this run.
+
+    Every day inside the trailing window is re-pulled UNCONDITIONALLY, even if a
+    row already exists -- intervals.icu enriches the day for 1-2+ more days and the
+    idempotent upsert overwrites the earlier partial. Only a day OLDER than the
+    window keeps the skip-existing-row optimization (re-fetch only if truly
+    missing). `d` must be an ISO date string inside the current fetch range.
+    """
+    day = date.fromisoformat(d)
+    if day >= _window_start(today, window_days):
+        return True            # inside trailing window -> always re-pull
+    return not row_exists        # older than window -> fetch only if missing
+
+
 def run(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Fetch Intervals.icu wellness/activity data into noa.db health_data."
@@ -147,8 +187,8 @@ def run(argv: list[str] | None = None) -> None:
         help='fetch from this date through today (backfill mode)',
     )
     group.add_argument(
-        '--days', type=int, default=7,
-        help='fetch last N days (default: 7, used by nightly cron)',
+        '--days', type=int, default=WINDOW_DAYS,
+        help=f'fetch last N days (default: {WINDOW_DAYS}, the trailing re-pull window)',
     )
     args = parser.parse_args(argv)
 
@@ -177,11 +217,13 @@ def run(argv: list[str] | None = None) -> None:
 
     fetched, skipped, errors = 0, 0, 0
     for d in dates:
-        is_today = (d == today.isoformat())
         cur.execute("SELECT 1 FROM health_data WHERE date=?", (d,))
-        if cur.fetchone() and not is_today:
+        row_exists = cur.fetchone() is not None
+        # Re-pull the whole trailing window every run (late upstream enrichment);
+        # only days OLDER than the window keep the skip-existing optimization.
+        if not _should_refetch(d, today, row_exists):
             skipped += 1
-            continue  # already stored; always refresh today
+            continue  # older than the window and already stored -> frozen
         try:
             w    = _fetch_wellness(athlete_id, hdrs, d)
             acts = _fetch_activities(athlete_id, hdrs, d)
