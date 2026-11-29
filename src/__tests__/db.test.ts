@@ -58,6 +58,31 @@ describe('agent_messages ack_expected (card 1a99b7e2)', () => {
   })
 })
 
+describe('agent_messages legacy main-agent id normalization (card 1413cd3e)', () => {
+  // Default test env: MAIN_AGENT_ID='noa', LEGACY_MAIN_AGENT_IDS=['marveen'].
+  // A stale caller addressing the pre-migration id must never store a 'marveen'
+  // row -- that row would route to the non-existent agent-marveen session and
+  // hard-fail at the 6h TTL into a spurious backstop alert.
+  it('rewrites a legacy to_agent to the canonical main id at insert', () => {
+    const msg = createAgentMessage('dave', 'marveen', 'report to the orchestrator')
+    expect(msg.to_agent).toBe('noa')
+    // And it is queryable under the canonical id, not the legacy one.
+    expect(getPendingMessages('noa').some((m) => m.id === msg.id)).toBe(true)
+    expect(getPendingMessages('marveen').some((m) => m.id === msg.id)).toBe(false)
+  })
+
+  it('rewrites a legacy from_agent to the canonical main id at insert', () => {
+    const msg = createAgentMessage('marveen', 'dave', 'orchestrator -> sub-agent')
+    expect(msg.from_agent).toBe('noa')
+  })
+
+  it('leaves ordinary peer ids untouched', () => {
+    const msg = createAgentMessage('thor', 'dave', 'peer note')
+    expect(msg.from_agent).toBe('thor')
+    expect(msg.to_agent).toBe('dave')
+  })
+})
+
 describe('agent_messages priority (card 28d2179f)', () => {
   it('defaults priority to "normal" for a plain message', () => {
     const msg = createAgentMessage('thor', 'dave', 'no explicit priority')

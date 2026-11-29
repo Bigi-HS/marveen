@@ -85,6 +85,37 @@ export const BOT_NAME = env['BOT_NAME'] ?? 'NoA'
 // to "noa" (the canonical id after the marveen->noa stage-1 identity migration).
 export const MAIN_AGENT_ID = env['MAIN_AGENT_ID'] ?? 'noa'
 
+// ── Legacy main-agent id aliasing (marveen -> noa migration, 2026-11-28) ─────
+// Identifiers that were renamed INTO MAIN_AGENT_ID by an identity migration.
+// Inter-agent messages/routing addressed to a legacy id must resolve to the
+// canonical MAIN_AGENT_ID: post-cutover no `agent-marveen` tmux session exists,
+// so a to_agent='marveen' message strands at agentSessionName() and hard-fails
+// at the 6h delivery TTL, raising a spurious "GIVEN UP" backstop alert to the
+// sender + orchestrator. Running agents keep emitting the legacy id from stale
+// prompts, so normalizing at the message-create choke point (and defensively in
+// the router) is prompt-independent. Override/extend via LEGACY_MAIN_AGENT_IDS
+// (comma-separated); the canonical id itself is never treated as a legacy alias.
+export const LEGACY_MAIN_AGENT_IDS: readonly string[] = (env['LEGACY_MAIN_AGENT_IDS'] ?? 'marveen')
+  .split(',')
+  .map((s) => s.trim().toLowerCase())
+  .filter((s) => s.length > 0 && s !== MAIN_AGENT_ID)
+
+// Pure resolver (seam for unit tests): map a legacy main-agent id to `mainId`,
+// case/whitespace-insensitive on the legacy match; any non-legacy id is returned
+// verbatim so non-main agents and already-canonical ids are untouched.
+export function resolveCanonicalAgentId(
+  id: string,
+  mainId: string,
+  legacyIds: readonly string[],
+): string {
+  return legacyIds.includes(id.trim().toLowerCase()) ? mainId : id
+}
+
+// Production binding over the module-level MAIN_AGENT_ID / LEGACY_MAIN_AGENT_IDS.
+export function canonicalAgentId(id: string): string {
+  return resolveCanonicalAgentId(id, MAIN_AGENT_ID, LEGACY_MAIN_AGENT_IDS)
+}
+
 // ── Boot-network knobs: process.env > .env-file > default (AC-1) ─────────────
 // max=65535: an out-of-range WEB_PORT (e.g. 99999) is rejected here and falls
 // through to the .env/default instead of failing later at server.listen().

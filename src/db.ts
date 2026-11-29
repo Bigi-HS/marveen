@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3'
 import { join, sep, basename } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, renameSync, chmodSync, openSync, closeSync, realpathSync, statSync } from 'node:fs'
-import { STORE_DIR, DB_FILENAME, PROJECT_ROOT } from './config.js'
+import { STORE_DIR, DB_FILENAME, PROJECT_ROOT, canonicalAgentId } from './config.js'
 import { assertSandboxIsolation } from './sandbox-guard.js'
 import { logger } from './logger.js'
 import { emitDashboardEvent, type DashboardEvent } from './event-bus.js'
@@ -1051,6 +1051,13 @@ export function createAgentMessage(
   delegationDepth = 0,
   delegationParentId: number | null = null,
 ): AgentMessage {
+  // Normalize legacy main-agent ids (marveen -> noa) at the single create choke
+  // point (card 1413cd3e) so no new row is ever stored under a renamed id,
+  // regardless of a stale caller/prompt. Without this a to='marveen' row routes
+  // to the non-existent agent-marveen session, strands, and hard-fails at the 6h
+  // TTL into a spurious "GIVEN UP" backstop alert.
+  const from_canon = canonicalAgentId(from)
+  const to_canon = canonicalAgentId(to)
   const now = Math.floor(Date.now() / 1000)
   const ack = ackExpected ? 1 : 0
   // Persist the representation matching the live column type: an integer for the
@@ -1059,12 +1066,12 @@ export function createAgentMessage(
   const storedPriority = priorityForColumn(priority, isAgentMessagePriorityInteger())
   const info = db.prepare(
     'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, ack_expected, priority, in_reply_to, delegation_depth, delegation_parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(from, to, content, 'pending', now, ack, storedPriority, inReplyTo, delegationDepth, delegationParentId)
+  ).run(from_canon, to_canon, content, 'pending', now, ack, storedPriority, inReplyTo, delegationDepth, delegationParentId)
   const id = Number(info.lastInsertRowid)
   emitOrDefer({ type: 'message', id: String(id), action: 'created' })
   return {
     id,
-    from_agent: from, to_agent: to, content, status: 'pending',
+    from_agent: from_canon, to_agent: to_canon, content, status: 'pending',
     result: null, created_at: now, delivered_at: null, completed_at: null,
     ack_expected: ack, priority: storedPriority, in_reply_to: inReplyTo,
     delegation_depth: delegationDepth, delegation_parent_id: delegationParentId,
