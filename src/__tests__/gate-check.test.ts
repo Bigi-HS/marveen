@@ -30,9 +30,9 @@ describe('input validation (MG-AC1)', () => {
     expect(isValidSha(undefined)).toBe(false)
   })
 
-  it('isValidReviewer accepts thor/gauge/dave/chad/design', () => {
+  it('isValidReviewer accepts thor/dave/chad/design, REJECTS retired gauge', () => {
     expect(isValidReviewer('thor')).toBe(true)
-    expect(isValidReviewer('gauge')).toBe(true)
+    expect(isValidReviewer('gauge')).toBe(false) // retired agent, removed from allowlist (card 4e3fb9f6)
     expect(isValidReviewer('dave')).toBe(true)
     expect(isValidReviewer('chad')).toBe(true)
     expect(isValidReviewer('design')).toBe(true)
@@ -270,9 +270,9 @@ describe('getQaSeat / GATE_QA_SEAT env', () => {
     expect(getQaSeat()).toBe('thor')
   })
 
-  it('returns gauge when GATE_QA_SEAT=gauge', () => {
+  it('ignores retired gauge as GATE_QA_SEAT and falls back to thor', () => {
     process.env.GATE_QA_SEAT = 'gauge'
-    expect(getQaSeat()).toBe('gauge')
+    expect(getQaSeat()).toBe('thor') // gauge no longer allowlisted (card 4e3fb9f6)
   })
 
   it('falls back to thor when GATE_QA_SEAT is not a valid reviewer', () => {
@@ -290,10 +290,10 @@ describe('requiredReviewers (MG-AC4)', () => {
   it('adds chad for a security PR (default QA seat)', () => {
     expect(requiredReviewers(true)).toEqual(['thor', 'dave', 'chad'])
   })
-  it('uses gauge as QA seat when GATE_QA_SEAT=gauge', () => {
+  it('falls back to thor QA seat when GATE_QA_SEAT=gauge (retired, not allowlisted)', () => {
     process.env.GATE_QA_SEAT = 'gauge'
-    expect(requiredReviewers(false)).toEqual(['gauge', 'dave'])
-    expect(requiredReviewers(true)).toEqual(['gauge', 'dave', 'chad'])
+    expect(requiredReviewers(false)).toEqual(['thor', 'dave'])
+    expect(requiredReviewers(true)).toEqual(['thor', 'dave', 'chad'])
   })
 })
 

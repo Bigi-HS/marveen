@@ -160,7 +160,6 @@ export function computeGateBoard(db: Database.Database, nowS: number): GateBoard
     const qa = getQaSeat()
     const seats: Record<Reviewer, Seat> = {
       thor: seatFor(approvals, 'thor'),
-      gauge: seatFor(approvals, 'gauge'),
       dave: seatFor(approvals, 'dave'),
       chad: seatFor(approvals, 'chad'),
       design: seatFor(approvals, 'design'),
