@@ -15,6 +15,14 @@ import { findParallelConflicts, type Conflict } from './manifest-guard.js'
 import { parseManifestTask, validateManifest, type ParsedTask } from './manifest-parse.js'
 import { pickRunnable } from './manifest-schedule.js'
 import { evaluateGateReadiness, type GateDecision, type PhantomResult } from './gate-readiness.js'
+import {
+  findOpenPrCollisions,
+  verifyAgainstSelfReport,
+  type ExternalGitFacts,
+  type ExternalVerifyResult,
+  type OpenPrCollision,
+  type OpenPrFiles,
+} from './external-verify.js'
 
 export const DEFAULT_REPO = '/home/domin/marveen'
 export const DEFAULT_PHANTOM_MODEL = 'claude-sonnet-4-6'
@@ -45,6 +53,11 @@ export const PHANTOM_RESULT_SCHEMA = {
 export interface PlanOptions {
   repo?: string
   model?: string
+  // Card adca42e4 (PH-AC3): the files touched by currently-open PRs, observed
+  // independently (observeOpenPrFiles). When supplied, planManifest extends the
+  // collision-map to flag any batch item overlapping an open PR. The git IO lives
+  // in the tsx entrypoint, keeping planManifest pure.
+  openPrFiles?: OpenPrFiles[]
 }
 
 // A task ready for the executor: the parsed manifest fields plus the fully
@@ -70,6 +83,12 @@ export interface ExecutionPlan {
   waves: string[][]
   // PRE-conflicts that were auto-serialised into separate waves (informational).
   conflicts: Conflict[]
+  // Card adca42e4 (PH-AC3): collision nodes between a batch item's files_touched
+  // and a currently-OPEN PR's files. A non-empty list means the batch must be
+  // re-planned (merge-into-one / serialise behind the landing PR) before launch;
+  // the planner surfaces them, the orchestrator decides. Empty when no open-PR
+  // file list was supplied.
+  openPrCollisions: OpenPrCollision[]
 }
 
 export type PlanResult = ExecutionPlan | { ok: false; errors: string[] }
@@ -153,6 +172,7 @@ export function planManifest(rawTasks: unknown[], opts: PlanOptions = {}): PlanR
   if (cross.errors.length > 0) return { ok: false, errors: cross.errors }
 
   const conflicts = findParallelConflicts(parsed)
+  const openPrCollisions = findOpenPrCollisions(parsed, opts.openPrFiles ?? [])
   const waves = computeWaves(parsed)
 
   const tasks: PlannedPhantom[] = parsed.map(t => ({
@@ -166,7 +186,7 @@ export function planManifest(rawTasks: unknown[], opts: PlanOptions = {}): PlanR
     prompt: buildPhantomPrompt(t, repo),
   }))
 
-  return { ok: true, repo, schema: PHANTOM_RESULT_SCHEMA, tasks, waves, conflicts }
+  return { ok: true, repo, schema: PHANTOM_RESULT_SCHEMA, tasks, waves, conflicts, openPrCollisions }
 }
 
 // Score finished phantom results against each task's declared files_touched
@@ -182,4 +202,47 @@ export function evaluatePhantomResults(
     key: r.key,
     decision: evaluateGateReadiness(r, globsById.get(r.key) ?? []),
   }))
+}
+
+// Card b2548b88 (PH-AC5): the AUTHORITATIVE gate decision. A branch is gate-ready
+// only when BOTH the self-report scores clean (evaluateGateReadiness) AND the
+// INDEPENDENTLY observed git facts agree with it (verifyAgainstSelfReport). The
+// self-report alone can never pass a branch to the gate -- a lying phantom
+// (mainCheckoutClean=true while dirty, commitCount=1 while it pushed 3) is caught
+// by the external leg. The caller supplies the observed facts per result key
+// (from observeBranch); a result with no matching facts fails closed (unverified).
+export interface VerifiedDecision {
+  key: string
+  gateReady: boolean
+  selfReport: GateDecision
+  external: ExternalVerifyResult | null
+  blockers: string[]
+}
+
+export function verifyPhantomResults(
+  results: PhantomResult[],
+  tasks: Array<{ id: string; files_touched: string[] }>,
+  factsByKey: Map<string, ExternalGitFacts>,
+): VerifiedDecision[] {
+  const globsById = new Map(tasks.map(t => [t.id, t.files_touched]))
+  return results.map(r => {
+    const globs = globsById.get(r.key) ?? []
+    const selfReport = evaluateGateReadiness(r, globs)
+    const facts = factsByKey.get(r.key)
+    const external = facts ? verifyAgainstSelfReport(r, facts, globs) : null
+    const blockers = [
+      ...selfReport.blockers.map(b => `self-report: ${b}`),
+      ...(external
+        ? external.blockers.map(b => `external: ${b}`)
+        : ['external: no independent git verification available -- failing closed']),
+    ]
+    return {
+      key: r.key,
+      // Fail closed: gate-ready requires BOTH legs clean AND external facts present.
+      gateReady: selfReport.gateReady && external !== null && external.verified,
+      selfReport,
+      external,
+      blockers,
+    }
+  })
 }

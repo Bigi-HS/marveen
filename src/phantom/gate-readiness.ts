@@ -42,6 +42,15 @@ export function isTestPass(tests: string): boolean {
 export function evaluateGateReadiness(result: PhantomResult, declaredGlobs: string[]): GateDecision {
   const blockers: string[] = []
 
+  // Card 96014b81 (PH-INV3): guard the vacuous pass. An empty filesChanged set is
+  // trivially a subset of any declared globs, so findOverrunFiles returns [] and a
+  // no-op self-report could satisfy every other flag. A gate-ready branch must
+  // actually change at least one file; a commit that changed nothing is a no-op
+  // the gate must reject, never auto-file.
+  if (!Array.isArray(result.filesChanged) || result.filesChanged.length === 0) {
+    blockers.push('changed no files (empty filesChanged -- no-op or empty self-report)')
+  }
+
   if (!result.baseConfirmed) blockers.push('base not confirmed against develop HEAD')
   if (result.commitCount !== 1) blockers.push(`expected exactly 1 commit, got ${result.commitCount}`)
   if (!result.mainCheckoutClean) blockers.push('main checkout dirty (source drift after work)')

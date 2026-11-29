@@ -106,6 +106,22 @@ describe('evaluateGateReadiness', () => {
     expect(r.blockers.some(b => /integration suite/.test(b))).toBe(true)
   })
 
+  // Card 96014b81 (PH-INV3): an empty filesChanged is a VACUOUS pass -- the empty
+  // set is trivially a subset of any declared globs, so findOverrunFiles returns
+  // [] and every other self-reported flag can be true. A no-op/empty self-report
+  // must NOT satisfy the gate: a gate-ready branch must actually change a file.
+  it('blocks a no-op result whose filesChanged is empty (no vacuous pass)', () => {
+    const r = evaluateGateReadiness(clean({ filesChanged: [] }), DECLARED)
+    expect(r.gateReady).toBe(false)
+    expect(r.overrun).toEqual([])
+    expect(r.blockers.some(b => /no file|empty|did not change|changed no/i.test(b))).toBe(true)
+  })
+
+  it('still files a result that actually changed an in-scope file', () => {
+    const r = evaluateGateReadiness(clean({ filesChanged: ['src/web/agent-process.ts'] }), DECLARED)
+    expect(r.gateReady).toBe(true)
+  })
+
   it('collects ALL blockers at once', () => {
     const r = evaluateGateReadiness(
       clean({ baseConfirmed: false, pushed: false, typecheck: 'fail', commitCount: 2 }),
