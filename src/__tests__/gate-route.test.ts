@@ -6,7 +6,7 @@ import { subscribeDashboardEvents, type DashboardEvent } from '../event-bus.js'
 import { tryHandleGate, __setGatePrFetcher, __setGateAuthorFetcher, __resetGateAuthorFetcher } from '../web/routes/gate.js'
 import { insertPrAuthor } from '../web/gate-db.js'
 import { getDb } from '../db.js'
-import type { GithubPrInfo } from '../web/gate-check.js'
+import { GATE_REVIEWERS, type GithubPrInfo } from '../web/gate-check.js'
 import { ADMIN_SCOPE, type AgentIdentity } from '../web/agent-token-registry.js'
 
 const TEST_DB = '/tmp/test-gate-route.db'
@@ -57,6 +57,17 @@ describe('POST /api/gate/approve (MG-AC1, MG-AC2)', () => {
   it('rejects an invalid reviewer with 400', async () => {
     const r = await call('POST', '/api/gate/approve', { pr_number: 207, head_sha: SHA_A, reviewer: 'alice', verdict: 'approved' })
     expect(r.status).toBe(400)
+  })
+
+  it('(card 08ea0772) the invalid-reviewer 400 message lists EVERY allowlisted reviewer, derived from GATE_REVIEWERS', async () => {
+    const r = await call('POST', '/api/gate/approve', { pr_number: 207, head_sha: SHA_A, reviewer: 'alice', verdict: 'approved' })
+    expect(r.status).toBe(400)
+    // drift-proof: the message must name each reviewer, so it can never desync
+    // from the allowlist again (the old literal omitted 'design').
+    for (const reviewer of GATE_REVIEWERS) {
+      expect(r.body.error).toContain(reviewer)
+    }
+    expect(r.body.error).toContain('design')
   })
 
   it('rejects a truncated head_sha with 400', async () => {

@@ -17,6 +17,7 @@ import { getDb } from '../../db.js'
 import { emitDashboardEvent } from '../../event-bus.js'
 import type { RouteContext } from './types.js'
 import {
+  GATE_REVIEWERS,
   isValidSha,
   isValidReviewer,
   isValidVerdict,
@@ -120,7 +121,9 @@ export async function tryHandleGate(ctx: RouteContext): Promise<boolean> {
       return true
     }
     if (!isValidReviewer(reviewer)) {
-      json(res, { error: "reviewer must be one of 'thor', 'dave', 'chad'" }, 400)
+      // Message derived from the allowlist so it never desyncs (card 08ea0772).
+      const allowed = GATE_REVIEWERS.map((r) => `'${r}'`).join(', ')
+      json(res, { error: `reviewer must be one of ${allowed}` }, 400)
       return true
     }
     // MG-SEC4 BLOCK (card db9bc192, C-BIND): a per-agent token may only record
