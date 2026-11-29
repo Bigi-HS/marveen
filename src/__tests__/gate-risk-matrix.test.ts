@@ -136,6 +136,17 @@ describe('content tags -- destructive', () => {
     expect(contentTags(['shutil.rmtree(path)'])).toContain('destructive')
   })
 
+  it('matches fs.rmdir/rmdirSync with recursive (deprecated but still in old code, card cdfa008a)', () => {
+    expect(contentTags(['fs.rmdirSync(path, { recursive: true })'])).toContain('destructive')
+    expect(contentTags(['await fs.rmdir(dir, { recursive: true })'])).toContain('destructive')
+    // parity with the existing fs.rm/rmSync anchor
+    expect(contentTags(['fs.rmSync(path, { recursive: true })'])).toContain('destructive')
+  })
+
+  it('does NOT tag a non-recursive fs.rmdir (empty-dir removal is not the destructive class)', () => {
+    expect(contentTags(['fs.rmdirSync(emptyDir)'])).not.toContain('destructive')
+  })
+
   it('does NOT tag ordinary added lines', () => {
     expect(contentTags(['const x = 1', 'return items.map(f => f.id)'])).not.toContain('destructive')
     expect(contentTags(['// remove the old entry from the list'])).not.toContain('destructive')
@@ -177,6 +188,11 @@ describe('content tags -- exec', () => {
     expect(contentTags(['const f = new Function("return 1")'])).toContain('exec')
     expect(contentTags(['os.system(cmd)'])).toContain('exec')
     expect(contentTags(['subprocess.run(args)'])).toContain('exec')
+  })
+
+  it('matches os.popen -- shell execution missed by the os.system anchor (card cdfa008a)', () => {
+    expect(contentTags(['stream = os.popen(cmd)'])).toContain('exec')
+    expect(contentTags(['out = os.popen("ls -la").read()'])).toContain('exec')
   })
 
   it('does NOT tag ordinary code', () => {

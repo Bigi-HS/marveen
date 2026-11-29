@@ -339,6 +339,9 @@ const DESTRUCTIVE_RE: RegExp[] = [
   /\bshutil\.rmtree\b/,
   /\brimraf\b/,
   /\bfs\.rm(Sync)?\s*\([^)]*recursive/i,
+  // fs.rmdir/rmdirSync is deprecated in favour of fs.rm, but old code still uses
+  // it; a recursive rmdir is the same destructive class (card cdfa008a).
+  /\bfs\.rmdir(Sync)?\s*\([^)]*recursive/i,
 ]
 const EXEC_RE: RegExp[] = [
   /\bchild_process\b/,
@@ -346,6 +349,8 @@ const EXEC_RE: RegExp[] = [
   /\beval\s*\(/,
   /\bnew\s+Function\s*\(/,
   /\bos\.system\s*\(/,
+  // os.popen also spawns a shell; the os.system anchor alone misses it (card cdfa008a).
+  /\bos\.popen\s*\(/,
   /\bsubprocess\b/,
   /\bspawnSync\b|\bspawn\s*\(/,
 ]
