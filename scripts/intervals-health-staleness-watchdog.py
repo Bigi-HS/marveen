@@ -38,7 +38,7 @@ DB_PATH    = os.path.join(ROOT, 'store/noa.db')
 TOKEN_PATH = os.path.join(ROOT, 'store/.dashboard-token')
 STATE_PATH = os.path.join(ROOT, 'store/.fleet-supervisor/intervals-health-staleness.state')
 MESSAGES_URL = 'http://localhost:3420/api/messages'
-MAIN_AGENT = os.environ.get('MAIN_AGENT_ID', 'marveen')
+MAIN_AGENT = os.environ.get('MAIN_AGENT_ID', 'noa')
 
 # How many days back to inspect (matches the fetcher's trailing window).
 LOOKBACK_DAYS = 7
