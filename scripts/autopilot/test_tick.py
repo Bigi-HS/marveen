@@ -196,6 +196,46 @@ def main():
         "nudgeable=2" in out and "idle=false" in out,
     )
 
+    # M. RECORD-NUDGE directive (card 182d165a): when the nudgeable list is non-empty,
+    #    the BUSY preamble must name the exact command the agent runs to stamp the
+    #    cooldown ledger AFTER nudging a card -- otherwise store/autopilot-nudge-ledger
+    #    .json stays empty and the merged nudge-cooldown never fires. Follow-up to
+    #    f8a97803 (merged via #1120).
+    nudge_present = {
+        "idle_ok": False,
+        "counts": {"mine": 0, "nudgeable": 1, "parked": 0},
+        "mine": [],
+        "nudgeable": [
+            {"id": "11223344", "priority": "normal", "title": "delegated card",
+             "age_d": 5.0, "assignee": "forge", "bucket": "delegated-stale"},
+        ],
+    }
+    rc, out, _ = run_with({"stuck": {}, "classify": nudge_present})
+    ok &= check(
+        "non-empty nudgeable -> preamble names classify.py --record-nudge directive",
+        rc == 0 and "classify.py --record-nudge" in out,
+    )
+
+    # N. No record-nudge directive when there is nothing to nudge (idle path): the
+    #    cooldown stamp only makes sense right after an actual nudge, so an empty
+    #    nudge list must NOT print the directive.
+    rc, out, _ = run_with({"stuck": {}, "classify": {"idle_ok": True}})
+    ok &= check(
+        "idle path -> no --record-nudge directive",
+        rc == 0 and "classify.py --record-nudge" not in out,
+    )
+
+    # O. Busy with MINE but empty nudgeable -> still no record-nudge directive (it is
+    #    gated on the nudge list, not on the busy/actionable path in general).
+    rc, out, _ = run_with({"stuck": {}, "classify": {
+        "idle_ok": False, "counts": {"mine": 1, "nudgeable": 0, "parked": 0},
+        "mine": [{"id": "abc", "priority": "high", "title": "t", "age_d": 1.0}],
+        "nudgeable": []}})
+    ok &= check(
+        "busy MINE-only, empty nudgeable -> no --record-nudge directive",
+        rc == 0 and "drive ONE card" in out and "classify.py --record-nudge" not in out,
+    )
+
     print("\n" + ("ALL PASS" if ok else "SOME FAILED"))
     return 0 if ok else 1
 
