@@ -6,6 +6,7 @@ import { GateBoardPage } from '@/pages/GateBoardPage'
 import { FactoryPage } from '@/pages/FactoryPage'
 import { HookStreamPage } from '@/pages/HookStreamPage'
 import { UsagePage } from '@/pages/UsagePage'
+import { DatabasePage } from '@/pages/DatabasePage'
 import { AppHome } from '@/pages/app/AppHome'
 import { WorkoutScreen } from '@/pages/app/WorkoutScreen'
 import { ClaudiaTodosScreen } from '@/pages/app/ClaudiaTodosScreen'
@@ -33,6 +34,7 @@ export default function App() {
       {tab === 'cost' && <FactoryPage />}
       {tab === 'hooks' && <HookStreamPage />}
       {tab === 'usage' && <UsagePage />}
+      {tab === 'database' && <DatabasePage />}
       {tab === 'app-home' && <AppHome />}
       {tab === 'workout' && <WorkoutScreen />}
       {tab === 'todos' && <ClaudiaTodosScreen />}
