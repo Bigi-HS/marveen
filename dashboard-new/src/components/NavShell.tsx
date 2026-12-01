@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 
-export type TabKey = 'home' | 'kanban' | 'gate' | 'cost' | 'hooks' | 'usage' | 'brain' | 'app-home' | 'workout' | 'todos' | 'journal' | 'app-setup' | 'fleet' | 'office' | 'push-settings' | 'showcase' | 'rpg' | 'twelveweekyear' | 'longtermtodos'
+export type TabKey = 'home' | 'kanban' | 'gate' | 'cost' | 'hooks' | 'usage' | 'brain' | 'memory' | 'app-home' | 'workout' | 'todos' | 'journal' | 'app-setup' | 'fleet' | 'office' | 'push-settings' | 'showcase' | 'rpg' | 'twelveweekyear' | 'longtermtodos'
 
 interface TabDef {
   key: TabKey
@@ -17,6 +17,7 @@ const TABS: TabDef[] = [
   { key: 'hooks', label: 'Hook Stream', enabled: true },
   { key: 'usage', label: 'Usage', enabled: true }, // card 7fe5662f (dormant until store/.claude-session)
   { key: 'brain', label: 'Brain', enabled: false }, // F1
+  { key: 'memory', label: 'Memory', enabled: true }, // card 38e9a505 -- read-only memory browser
   { key: 'app-home', label: 'App', enabled: true },
   { key: 'workout', label: 'Edzés', enabled: true },
   { key: 'todos', label: 'Claudia', enabled: true },
