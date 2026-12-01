@@ -150,6 +150,60 @@ export function decideMemoryMutation(
   return { ok: false, status: 403, error: 'not authorized to modify this memory' }
 }
 
+// --- MG-SEC4 (card mg-sec4-caller-scoped-messages): caller-scoped /api/messages ---
+//
+// GET /api/messages and PUT /api/messages/:id used to trust a self-asserted query
+// param / a bare token with zero caller-identity check, so any per-agent token
+// could read another agent's conversation (MAJOR-1) or mutate any message's
+// status (MAJOR-2). These two helpers port the owner-only decision style of
+// decideMemoryMutation to the inter-agent message surface. BOTH are gated behind
+// the same ENFORCE_FROM_BINDING flag so the whole Tier-1 enforcement flips
+// atomically (flag OFF -> legacy pass-through; admin/operator -> always allowed,
+// preserving the dashboard + fleet-ops shared-read exemption).
+
+export type ReadScopeDecision = { ok: true } | { ok: false; status: number; error: string }
+
+// Authorize a GET /api/messages read scoped to a target agent.
+//   flag OFF              -> legacy: any requested scope allowed.
+//   admin/operator        -> allowed for ANY agent (dashboard + fleet-ops shared
+//                            read, e.g. dave reading marveen's conversation via the
+//                            admin token -- MANDATORY exemption).
+//   no target (own inbox) -> allowed; the caller is implicitly scoped to itself at
+//                            the call site (requestedAgent falls back to the token id).
+//   target === token id   -> allowed (own conversation).
+//   otherwise             -> 403.
+// Normalization uses sanitizeAgentIdent so it agrees with the message router's
+// matching and the from-binding check (same identity grammar fleet-wide).
+export function decideMessageReadScope(
+  identity: AgentIdentity,
+  requestedAgent: string | undefined,
+  enforce: boolean,
+): ReadScopeDecision {
+  if (!enforce) return { ok: true }
+  if (hasScope(identity.scopes, ADMIN_SCOPE)) return { ok: true }
+  const target = sanitizeAgentIdent(requestedAgent ?? '')
+  const self = sanitizeAgentIdent(identity.agentId)
+  if (!target || target === self) return { ok: true }
+  return { ok: false, status: 403, error: 'not authorized to read another agent\'s messages' }
+}
+
+// Authorize a PUT /api/messages/:id status mutation against the message recipient.
+//   flag OFF              -> legacy: always allowed (inert).
+//   admin/operator        -> allowed for any message.
+//   recipient === token id -> allowed (the to-agent may mark its own inbound
+//                             message done/failed).
+//   otherwise             -> 403.
+export function decideMessageMutation(
+  identity: AgentIdentity,
+  toAgentId: string,
+  enforce: boolean,
+): MutationDecision {
+  if (!enforce) return { ok: true }
+  if (hasScope(identity.scopes, ADMIN_SCOPE)) return { ok: true }
+  if (sanitizeAgentIdent(toAgentId) === sanitizeAgentIdent(identity.agentId)) return { ok: true }
+  return { ok: false, status: 403, error: 'not authorized to modify this message' }
+}
+
 export interface GateInput {
   hasSession: boolean
   bearer: string | undefined

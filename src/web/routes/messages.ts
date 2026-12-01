@@ -1,7 +1,7 @@
 import {
   createAgentMessage, getPendingMessages, listAgentMessages,
   getAgentConversation, getAgentConversationThreads,
-  markMessageDone, markMessageFailed,
+  markMessageDone, markMessageFailed, getAgentMessage,
   type AgentMessage,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -10,7 +10,11 @@ import { sanitizeAgentIdent } from '../../prompt-safety.js'
 import { normalizeRecipient } from '../agent-config.js'
 import { aiDefenceGuard, type Severity } from '../../aidefence-guard.js'
 import { recordGuardEvent } from '../guard-event-recorder.js'
-import { decideMessageFrom, enforceFromBindingEnabled, logFromMismatch } from '../agent-identity-binding.js'
+import {
+  decideMessageFrom, enforceFromBindingEnabled, logFromMismatch,
+  decideMessageReadScope, decideMessageMutation,
+} from '../agent-identity-binding.js'
+import { hasScope, ADMIN_SCOPE } from '../agent-token-registry.js'
 import { readBody, json } from '../http-helpers.js'
 import { DELEGATION_DEPTH_LIMIT } from '../../config.js'
 import {
@@ -212,11 +216,39 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
         return true
       }
     }
-    const agent = url.searchParams.get('agent') || ''
+    const agentParam = url.searchParams.get('agent') || ''
+    const fromParam = url.searchParams.get('from') || ''
+    const toParam = url.searchParams.get('to') || ''
     const status = url.searchParams.get('status') || ''
     const limit = Math.min(parseInt(url.searchParams.get('limit') || '50', 10), 200)
     const beforeRaw = url.searchParams.get('before')
     const before = beforeRaw !== null ? parseInt(beforeRaw, 10) : undefined
+
+    // MG-SEC4 caller-scoping (MAJOR-1 + MINOR-5): the GET path never checked who
+    // was asking, so any per-agent token could read another agent's conversation
+    // by passing ?agent=<other> (or the previously-accepted-but-unfiltered
+    // ?from=/?to=). Derive the requested scope from ANY of the three target
+    // params and require it to equal the token identity -- unless the caller is
+    // admin/operator (the dashboard + fleet-ops shared read, e.g. dave reading
+    // marveen's conversation via the admin token, stays exempt). A non-admin
+    // cross-agent read is a 403.
+    const enforceScope = enforceFromBindingEnabled()
+    const requestedScope = agentParam || fromParam || toParam
+    const readScope = decideMessageReadScope(ctx.identity, requestedScope, enforceScope)
+    if (!readScope.ok) {
+      logger.warn(
+        { tokenAgent: ctx.identity.agentId, requested: requestedScope },
+        'Rejected /api/messages GET: caller may not read another agent\'s messages',
+      )
+      json(res, { error: readScope.error }, readScope.status)
+      return true
+    }
+    // A non-admin caller with no explicit target is implicitly scoped to its own
+    // inbox: pin the query agent to the token identity so an empty ?agent does not
+    // fall through to the global listAgentMessages() leak. Admin/operator (and the
+    // legacy flag-OFF path) keep the unscoped global view.
+    const isAdminCaller = hasScope(ctx.identity.scopes, ADMIN_SCOPE)
+    const agent = agentParam || (enforceScope && !isAdminCaller ? ctx.identity.agentId : '')
 
     let messages: AgentMessage[]
     if (status === 'pending' && agent) {
@@ -240,6 +272,26 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     const id = parseInt(msgUpdateMatch[1], 10)
     const body = await readBody(req)
     const { status: newStatus, result } = JSON.parse(body.toString()) as { status: string; result?: string }
+
+    // MG-SEC4 ownership (MAJOR-2): the PUT path accepted a status mutation from
+    // ANY valid token on ANY message. Only the message RECIPIENT (the to-agent
+    // that received it) -- or an admin/operator -- may mark it done/failed. Look
+    // the row up first so a non-existent id is still a clean 404 (not a 403 that
+    // leaks existence); then authorize against its to_agent.
+    const existing = getAgentMessage(id)
+    if (!existing) {
+      json(res, { error: 'Message not found or invalid status' }, 404)
+      return true
+    }
+    const mutate = decideMessageMutation(identity, existing.to_agent, enforceFromBindingEnabled())
+    if (!mutate.ok) {
+      logger.warn(
+        { tokenAgent: identity.agentId, to: existing.to_agent, id, op: 'PUT' },
+        'Rejected /api/messages PUT: caller is not the recipient',
+      )
+      json(res, { error: mutate.error }, mutate.status)
+      return true
+    }
 
     let ok = false
     if (newStatus === 'done') ok = markMessageDone(id, result)
