@@ -171,6 +171,12 @@ def main() -> int:
         for r in nudge[:8]:
             print(f'  {r["age_d"]:5.1f}d {str(r["priority"]):7} {r["id"]} '
                   f'{r["assignee"]:10} {r["title"]}')
+        # Card 182d165a (follow-up to f8a97803 / #1120): the merged nudge-cooldown
+        # ledger stays empty unless something CALLS --record-nudge. There is no
+        # deterministic send-fn to hook -- the agent sends the nudge from this
+        # preamble -- so name the exact stamp command here so the cooldown fires.
+        print("After you nudge a card, record it so it does not re-surface for 24h: "
+              "python3 scripts/autopilot/classify.py --record-nudge <card_id>")
     if surface:
         print("\nBOSS-WAITING-STALE (-> SURFACE TO BOSS, do NOT owner-nudge; does not force a tick):")
         for r in surface[:8]:
