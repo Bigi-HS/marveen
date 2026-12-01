@@ -16,7 +16,7 @@ const TABS: TabDef[] = [
   { key: 'cost', label: 'Factory', enabled: true }, // tab key kept 'cost'; Factory is the display name (card e230c097 slice 2)
   { key: 'hooks', label: 'Hook Stream', enabled: true },
   { key: 'usage', label: 'Usage', enabled: true }, // card 7fe5662f (dormant until store/.claude-session)
-  { key: 'brain', label: 'Brain', enabled: false }, // F1
+  { key: 'brain', label: 'Brain', enabled: true }, // F1 -> live (card 38e9a505)
   { key: 'app-home', label: 'App', enabled: true },
   { key: 'workout', label: 'Edzés', enabled: true },
   { key: 'todos', label: 'Claudia', enabled: true },

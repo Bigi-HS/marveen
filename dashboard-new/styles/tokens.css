@@ -39,4 +39,8 @@
   --work-received: #3b82f6; /* blue -- task received, pre-start */
   --work-error: #ef4444;    /* red -- stuck / pipe dead / crash */
   /* NO-TOKEN reuses --neutral; IDLE-OK reuses --status-done */
+
+  /* Brain graph memory tiers (card 38e9a505). hot=accent-glow, warm=accent,
+     cold=neutral (hidden by default), shared=golden/amber hub node. */
+  --brain-shared: #e0a63a; /* golden/amber -- shared-memory hub */
 }

@@ -3,7 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { NavShell } from './NavShell'
 
 describe('NavShell', () => {
-  it('renders every enabled tab as a button and disables the F1 Brain tab', () => {
+  it('renders every enabled tab as a button, including the now-live Brain tab', () => {
     render(
       <NavShell active="home" onSelect={() => {}}>
         <div>body</div>
@@ -13,7 +13,8 @@ describe('NavShell', () => {
     expect(screen.getByRole('button', { name: 'Kanban' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Gate Board' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Hook Stream' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: /Brain/ })).toBeDisabled()
+    // Brain is enabled now (card 38e9a505 shipped the view).
+    expect(screen.getByRole('button', { name: /Brain/ })).toBeEnabled()
     expect(screen.getByText('body')).toBeInTheDocument()
   })
 
@@ -28,7 +29,7 @@ describe('NavShell', () => {
     expect(onSelect).toHaveBeenCalledWith('gate')
   })
 
-  it('does not fire onSelect for the disabled Brain tab', () => {
+  it('fires onSelect("brain") now that the Brain tab is enabled', () => {
     const onSelect = vi.fn()
     render(
       <NavShell active="home" onSelect={onSelect}>
@@ -36,7 +37,7 @@ describe('NavShell', () => {
       </NavShell>,
     )
     fireEvent.click(screen.getByRole('button', { name: /Brain/ }))
-    expect(onSelect).not.toHaveBeenCalled()
+    expect(onSelect).toHaveBeenCalledWith('brain')
   })
 
   it('keeps the tab bar on one scrollable row (no wrap) so mobile tabs stay whole', () => {
