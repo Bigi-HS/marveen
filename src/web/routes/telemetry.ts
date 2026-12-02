@@ -91,8 +91,11 @@ export async function tryHandleTelemetry(ctx: RouteContext): Promise<boolean> {
   // cutoff for manual ops; default = the normal today-cutoff job. Idempotent.
   if (path === '/api/telemetry/rollup' && method === 'POST') {
     const { identity } = ctx
-    if (identity && !hasScope(identity.scopes, ADMIN_SCOPE)) {
-      logger.warn({ agentId: identity.agentId }, '[telemetry] rollup rejected: missing admin scope')
+    // Fail-closed: a missing/empty identity has no admin scope (hasScope handles
+    // null) and is rejected. No operator-relay exemption here — a purge must be
+    // strictly admin-scoped, unlike the gate routes.
+    if (!hasScope(identity?.scopes, ADMIN_SCOPE)) {
+      logger.warn({ agentId: identity?.agentId }, '[telemetry] rollup rejected: missing admin scope')
       json(res, { error: 'admin scope required' }, 403)
       return true
     }
@@ -108,8 +111,9 @@ export async function tryHandleTelemetry(ctx: RouteContext): Promise<boolean> {
     }
 
     const beforeDay = typeof body['beforeDay'] === 'string' ? body['beforeDay'] as string : undefined
-    // `now` query param is a test-only deterministic clock override; prod omits it.
-    const nowParam = url.searchParams.get('now')
+    // `now` is a test-only deterministic clock override; inert outside the test
+    // env so it is never a reachable knob on the production endpoint.
+    const nowParam = process.env.NODE_ENV === 'test' ? url.searchParams.get('now') : null
     const nowMs = nowParam ? parseInt(nowParam, 10) : Date.now()
 
     const result = runTelemetryRollupJob(getDb(), nowMs, beforeDay ? { beforeDay } : {})
