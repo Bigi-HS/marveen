@@ -3,15 +3,17 @@
  * GET  /api/life/state/:domain — read derived state.
  */
 
+import { getDb } from '../../db.js'
 import { json, readBody } from '../http-helpers.js'
-import type { RouteContext } from '../router.js'
+import type { RouteContext } from './types.js'
 import { ingestLifeEvent, recomputeLifeState, getLifeState } from '../life-rpg.js'
 
 const VALID_DOMAINS = new Set(['fitness', 'learning', 'habit', 'nutrition', 'mind'])
 const VALID_SOURCES = new Set(['zepp', 'bond', 'obsidian', 'manual', 'hibiki'])
 
 export async function tryHandleLifeRpg(ctx: RouteContext): Promise<boolean> {
-  const { req, res, url, db } = ctx
+  const { req, res, url } = ctx
+  const db = getDb()
 
   // POST /api/life/event
   if (req.method === 'POST' && url.pathname === '/api/life/event') {
