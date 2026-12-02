@@ -13,6 +13,7 @@ import { migrateAckRegistry } from './web/ack-registry.js'
 import { migrateCuratorVerdicts } from './curator-verdicts.js'
 import { migrateTelemetryTables } from './web/telemetry.js'
 import { migrateReleaseLedger } from './web/release-ledger.js'
+import { migrateLifeRpgTables } from './web/life-rpg.js'
 
 let db: Database.Database
 
@@ -558,6 +559,12 @@ export function initDatabase(dbPathOverride?: string): void {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     console.error('[db] release_ledger migration failed:', msg)
+  }
+  try {
+    migrateLifeRpgTables(db)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    console.error('[db] life_rpg migration failed:', msg)
   }
 
   // Topic-status table (card eaa623a9). Curator-emitted closed/open round
