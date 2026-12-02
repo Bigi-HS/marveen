@@ -489,7 +489,12 @@ class TestCLIReorderWarning(unittest.TestCase):
         log = "\n".join(str(int(p)) for p in pts) + "\n"
         r = self._run(log)
         stderr_upper = r.stderr.upper()
-        self.assertNotIn("REORDER", stderr_upper,
+        # The reorder warning text is "WARNING: cadence log timestamps were out
+        # of order ... sorted internally" -- it never contains the token
+        # "REORDER", so asserting its absence was vacuously true. Assert the
+        # absence of "WARNING" instead, mirroring the positive test above, so
+        # this actually catches a false-positive reorder warning on sorted input.
+        self.assertNotIn("WARNING", stderr_upper,
             f"sorted log must not emit a reorder warning; got stderr={r.stderr!r}")
 
 

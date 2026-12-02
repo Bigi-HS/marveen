@@ -208,7 +208,11 @@ def session_alive_by_tmux(session_name: str) -> bool:
 
 
 def read_timestamps_from_log(log_path: str) -> List[float]:
-    """Parse a keepalive log file into a sorted list of epoch-second timestamps.
+    """Parse a keepalive log file into a list of epoch-second timestamps.
+
+    Timestamps are returned in file order (as encountered), NOT sorted; any
+    reordering is the caller's responsibility (classify_cadence sorts and can
+    surface an out-of-order warning via warn_on_reorder).
 
     Supported formats (one per line, blank/comment lines ignored):
       - Plain epoch float/int:  ``1700000000``
