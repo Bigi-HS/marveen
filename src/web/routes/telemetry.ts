@@ -12,11 +12,13 @@
 import { getDb } from '../../db.js'
 import { logger } from '../../logger.js'
 import { json, readBody } from '../http-helpers.js'
+import { hasScope, ADMIN_SCOPE } from '../agent-token-registry.js'
 import {
-  insertTelemetryEvent,
+  insertTelemetryEventDedup,
   insertTelemetryBatch,
   queryTelemetryEdges,
   queryTelemetrySeries,
+  runTelemetryRollupJob,
   type TelemetryEventInput,
 } from '../telemetry.js'
 import type { RouteContext } from './types.js'
@@ -62,8 +64,15 @@ export async function tryHandleTelemetry(ctx: RouteContext): Promise<boolean> {
         const inserted = insertTelemetryBatch(db, valid)
         json(res, { ok: true, inserted }, 201)
       } else if (isValidEvent(body)) {
-        const id = insertTelemetryEvent(db, body)
-        json(res, { ok: true, id }, 201)
+        // RACE-01: a dup meta.event_key is a dedup collision, not a failure.
+        // Surface it as a typed 200 { duplicate: true } so a future Tier-B
+        // outbox treats it as ACK (dedup success), not a retriable 500.
+        const r = insertTelemetryEventDedup(db, body)
+        if (r.duplicate) {
+          json(res, { ok: true, duplicate: true }, 200)
+        } else {
+          json(res, { ok: true, id: r.id }, 201)
+        }
       } else {
         json(res, { error: 'actor and verb are required' }, 400)
       }
@@ -72,6 +81,39 @@ export async function tryHandleTelemetry(ctx: RouteContext): Promise<boolean> {
       logger.warn({ err }, '[telemetry] insert failed')
       json(res, { ok: false, error: 'insert failed' }, 500)
     }
+    return true
+  }
+
+  // POST /api/telemetry/rollup -- run the nightly rollup+purge job on demand.
+  // Stays BEHIND the global bearer gate (NOT in public-paths.ts); additionally
+  // restricted to the admin/operator scope so a compromised per-agent token
+  // cannot trigger a purge. Body { beforeDay? } overrides the today-UTC purge
+  // cutoff for manual ops; default = the normal today-cutoff job. Idempotent.
+  if (path === '/api/telemetry/rollup' && method === 'POST') {
+    const { identity } = ctx
+    if (identity && !hasScope(identity.scopes, ADMIN_SCOPE)) {
+      logger.warn({ agentId: identity.agentId }, '[telemetry] rollup rejected: missing admin scope')
+      json(res, { error: 'admin scope required' }, 403)
+      return true
+    }
+
+    let body: Record<string, unknown> = {}
+    try {
+      const raw = await readBody(req)
+      const parsed = raw.length ? JSON.parse(raw.toString()) : {}
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed
+    } catch {
+      json(res, { error: 'invalid JSON' }, 400)
+      return true
+    }
+
+    const beforeDay = typeof body['beforeDay'] === 'string' ? body['beforeDay'] as string : undefined
+    // `now` query param is a test-only deterministic clock override; prod omits it.
+    const nowParam = url.searchParams.get('now')
+    const nowMs = nowParam ? parseInt(nowParam, 10) : Date.now()
+
+    const result = runTelemetryRollupJob(getDb(), nowMs, beforeDay ? { beforeDay } : {})
+    json(res, result, 200)
     return true
   }
 

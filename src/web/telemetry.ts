@@ -432,6 +432,42 @@ export function maybeRunTelemetryRollup(
   return result
 }
 
+// How often the in-process timer wakes to EVALUATE whether to run the rollup.
+// The per-UTC-day guard in maybeRunTelemetryRollup ensures the job itself still
+// fires at most once/day regardless of tick frequency; a 30-min tick means the
+// job lands within ~30 min of 02:00 UTC. Env-overridable for tests/tuning.
+export const ROLLUP_TICK_INTERVAL_MS =
+  Number(process.env.NOA_TELEMETRY_ROLLUP_TICK_MS) || 30 * 60 * 1000
+
+let _rollupTimer: ReturnType<typeof setInterval> | null = null
+
+// Start the in-process rollup timer (modeled on startWalMaintenance). Idempotent
+// (one timer per process). Fail-open: a rollup error is swallowed so the job can
+// never take down the server. The timer is unref'd so it does not keep the event
+// loop alive on its own. getDb is injected so this stays decoupled from db.ts.
+export function startTelemetryRollupTimer(
+  getDb: () => Database.Database,
+  intervalMs: number = ROLLUP_TICK_INTERVAL_MS,
+): ReturnType<typeof setInterval> {
+  if (_rollupTimer) return _rollupTimer
+  _rollupTimer = setInterval(() => {
+    try {
+      maybeRunTelemetryRollup(getDb())
+    } catch {
+      /* fail-open: never let the rollup job take down the server */
+    }
+  }, intervalMs)
+  if (typeof _rollupTimer.unref === 'function') _rollupTimer.unref()
+  return _rollupTimer
+}
+
+export function stopTelemetryRollupTimer(): void {
+  if (_rollupTimer) {
+    clearInterval(_rollupTimer)
+    _rollupTimer = null
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Freshness watchdog (§3b) — detects silent instrument death
 // ---------------------------------------------------------------------------

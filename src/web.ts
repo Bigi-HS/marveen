@@ -49,6 +49,7 @@ import { tryHandleAgentCheckpoint } from './web/routes/agent-checkpoint.js'
 import { applyCheckpointMigrations } from './web/agent-checkpoint.js'
 import { tryHandleAgentContinuityBudget } from './web/routes/agent-continuity-budget.js'
 import { startWalMaintenance } from './noa-db.js'
+import { startTelemetryRollupTimer } from './web/telemetry.js'
 import { tryHandleShutdownMarker } from './web/routes/shutdown-marker.js'
 import { sweepOrphanTaskStates } from './web/agent-taskstate.js'
 import { tryHandleDailyLog } from './web/routes/daily-log.js'
@@ -536,6 +537,13 @@ export function startWebServer(port = 3420): http.Server {
   // stuck at a historical peak (health-check / CI timeout FPs). Unref'd + fail-open.
   startWalMaintenance()
   logger.info('WAL checkpoint maintenance started (15min TRUNCATE, df9d4686)')
+  // P0 telemetry nightly rollup (card 8b3b0408): in-process deterministic timer
+  // (NOT a scheduled_tasks agent-wake). Ticks every 30min; the per-UTC-day guard
+  // runs the rollup+purge at most once/day in the post-02:00 UTC window. Unref'd
+  // + fail-open. today-cutoff (yesterday rollup, purge beforeDay=today) prevents
+  // rolling up the partial current day.
+  startTelemetryRollupTimer(getDb)
+  logger.info('Telemetry rollup timer started (30min tick, ~02:00 UTC/day, card 8b3b0408)')
   // Boot timestamp for delivery-ack-cli escalation boot-grace (card 4beb20b7).
   try {
     writeFileSync(SERVER_BOOT_AT_PATH, String(Date.now()))

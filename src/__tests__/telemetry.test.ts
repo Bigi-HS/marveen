@@ -4,7 +4,7 @@
 // edge aggregation, route handler (POST + GET), and the FALSIFYING test
 // that gate-FAILs when emit is bypassed.
 
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import {
   migrateTelemetryTables,
@@ -18,6 +18,8 @@ import {
   purgeTelemetryRaw,
   runTelemetryRollupJob,
   maybeRunTelemetryRollup,
+  startTelemetryRollupTimer,
+  stopTelemetryRollupTimer,
   checkTelemetryFreshness,
   queryTelemetrySeries,
   type TelemetryEventInput,
@@ -504,6 +506,47 @@ describe('maybeRunTelemetryRollup (timer guard)', () => {
     insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: TODAY_TS })
     const next = maybeRunTelemetryRollup(db, NEXT_DAY)
     expect(next).not.toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// startTelemetryRollupTimer -- MUST-2: the TIMER PATH actually fires the job
+// ---------------------------------------------------------------------------
+//
+// Proves the in-process timer (not just the pure guard) invokes the rollup. We
+// pin the system clock inside the 02:00 UTC window with fake timers so a timer
+// tick lands in the run window, and assert the job ran EXACTLY once per UTC day:
+// a second tick the same day does NOT double-run.
+describe('startTelemetryRollupTimer (timer path fires)', () => {
+  afterEach(() => {
+    stopTelemetryRollupTimer()
+    vi.useRealTimers()
+  })
+
+  it('fires the rollup exactly once per day on timer ticks', () => {
+    const db = fresh()
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: YESTERDAY_TS })
+    // pin wall clock to 2025-01-16 02:30 UTC (inside the window)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(1736985600000 + 2 * 60 * 60 * 1000 + 30 * 60 * 1000))
+
+    startTelemetryRollupTimer(() => db, 1000)  // 1s tick for the test
+    expect(db.prepare('SELECT COUNT(*) FROM telemetry_daily').pluck().get() as number).toBe(0)
+
+    vi.advanceTimersByTime(1000)  // first tick -> runs
+    const afterFirst = db.prepare('SELECT COUNT(*) FROM telemetry_daily').pluck().get() as number
+    expect(afterFirst).toBe(1)
+
+    vi.advanceTimersByTime(1000)  // second tick, same UTC day -> guard blocks
+    const afterSecond = db.prepare('SELECT COUNT(*) FROM telemetry_daily').pluck().get() as number
+    expect(afterSecond).toBe(1)  // no double-run, no dup rows
+  })
+
+  it('is idempotent on start (one timer per process)', () => {
+    const db = fresh()
+    const t1 = startTelemetryRollupTimer(() => db, 60_000)
+    const t2 = startTelemetryRollupTimer(() => db, 60_000)
+    expect(t1).toBe(t2)
   })
 })
 
