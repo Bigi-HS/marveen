@@ -280,6 +280,17 @@ export function initDatabase(dbPathOverride?: string): void {
     // column already exists
   }
 
+  // Migration: add ack_at to agent_messages (recipient acknowledgement, card
+  // 6e4cb7b3 GAP C). Nullable, no default -> an un-acked message stays NULL; the
+  // recipient (or admin) stamps it once via PUT /api/messages/:id {status:'ack'}.
+  // Additive + fail-open so pre-existing rows and the non-ack lifecycle are
+  // unchanged. Pairs with the existing delivered_at column (ack implies delivery).
+  try {
+    db.exec('ALTER TABLE agent_messages ADD COLUMN ack_at INTEGER')
+  } catch {
+    // column already exists
+  }
+
   // --- Pending Channel Requests (Slack channel opt-in workflow) ---
   db.exec(`
     CREATE TABLE IF NOT EXISTS pending_channel_requests (
@@ -1028,6 +1039,11 @@ export interface AgentMessage {
   // spec §2.2/AC2). Old rows default to depth 0 / parent NULL (backward-safe, AC7).
   delegation_depth: number
   delegation_parent_id: number | null
+  // Recipient-acknowledgement timestamp (epoch seconds), or null if the message
+  // has not been acked yet (card 6e4cb7b3 GAP C). Stamped once by the recipient
+  // (to_agent) or an admin via PUT /api/messages/:id {status:'ack'}; acking an
+  // already-acked message leaves the first ack_at in place (idempotent).
+  ack_at: number | null
 }
 
 /**
@@ -1082,6 +1098,7 @@ export function createAgentMessage(
     result: null, created_at: now, delivered_at: null, completed_at: null,
     ack_expected: ack, priority: storedPriority, in_reply_to: inReplyTo,
     delegation_depth: delegationDepth, delegation_parent_id: delegationParentId,
+    ack_at: null,
   }
 }
 
@@ -1139,6 +1156,22 @@ export function markMessageFailed(id: number, error?: string): boolean {
   const now = Math.floor(Date.now() / 1000)
   const changed = db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ?").run(error ?? null, now, id).changes > 0
   if (changed) emitOrDefer({ type: 'message', id: String(id), action: 'failed' })
+  return changed
+}
+
+// Recipient acknowledgement (card 6e4cb7b3 GAP C). Stamps ack_at and, if not
+// already set, delivered_at -- an ack implies the message reached the recipient.
+// Idempotent: COALESCE keeps the FIRST ack_at / delivered_at on a re-ack, so a
+// double-ack never rewrites the original receipt times. Returns false when the
+// id does not exist (no row changed); the route maps that to a 404. The message
+// STATUS is deliberately left untouched -- ack is an orthogonal receipt signal,
+// not a terminal done/failed lifecycle transition.
+export function markMessageAcked(id: number): boolean {
+  const now = Math.floor(Date.now() / 1000)
+  const changed = db.prepare(
+    'UPDATE agent_messages SET ack_at = COALESCE(ack_at, ?), delivered_at = COALESCE(delivered_at, ?) WHERE id = ?'
+  ).run(now, now, id).changes > 0
+  if (changed) emitOrDefer({ type: 'message', id: String(id), action: 'acked' })
   return changed
 }
 

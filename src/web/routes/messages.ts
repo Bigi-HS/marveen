@@ -1,7 +1,7 @@
 import {
   createAgentMessage, getPendingMessages, listAgentMessages,
   getAgentConversation, getAgentConversationThreads,
-  markMessageDone, markMessageFailed, getAgentMessage,
+  markMessageDone, markMessageFailed, markMessageAcked, getAgentMessage,
   type AgentMessage,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -271,7 +271,52 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
   if (msgUpdateMatch && method === 'PUT') {
     const id = parseInt(msgUpdateMatch[1], 10)
     const body = await readBody(req)
-    const { status: newStatus, result } = JSON.parse(body.toString()) as { status: string; result?: string }
+    const parsed = JSON.parse(body.toString()) as { status?: string; result?: string }
+    const newStatus = parsed.status
+
+    // Ack transition (card 6e4cb7b3 GAP C). An ack is a RECIPIENT receipt: it
+    // stamps ack_at (+ delivered_at if unset) without touching the done/failed
+    // lifecycle. It is handled before the done/failed branch because it carries
+    // its own stricter body validation; it shares the same recipient-ownership
+    // check (decideMessageMutation, MG-SEC4) so the authz model never diverges.
+    if (newStatus === 'ack') {
+      // Fail closed on unknown/extra body fields: an ack body is EXACTLY
+      // {status:'ack'}. A `result` (or any other key) is meaningless for an ack
+      // and almost always a client bug or a probe -> reject rather than silently
+      // ignore, mirroring the strict-destructuring discipline of the POST path.
+      const allowed = new Set(['status'])
+      const extra = Object.keys(parsed).filter((k) => !allowed.has(k))
+      if (extra.length > 0) {
+        json(res, { error: `unexpected field(s) for ack: ${extra.join(', ')}` }, 400)
+        return true
+      }
+      // Resolve the message first so ownership is checked against the ACTUAL
+      // recipient, not a caller-supplied value. Unknown id -> 404 (same shape as
+      // the done/failed path) and, importantly, before any authz leak.
+      const ackTarget = getAgentMessage(id)
+      if (!ackTarget) {
+        json(res, { error: 'Message not found' }, 404)
+        return true
+      }
+      // Recipient-ownership: only the addressee (to_agent) -- or admin/operator --
+      // may ack. Reuses the shared MG-SEC4 mutation decision + enforcement flag so
+      // this never diverges from the done/failed / from-binding authz model.
+      const authz = decideMessageMutation(identity, ackTarget.to_agent, enforceFromBindingEnabled())
+      if (!authz.ok) {
+        logger.warn(
+          { tokenAgent: identity.agentId, to: ackTarget.to_agent, id },
+          'Rejected /api/messages ack: caller is not the recipient',
+        )
+        json(res, { error: authz.error }, authz.status)
+        return true
+      }
+      // Idempotent at the model layer (COALESCE keeps the first ack_at), so
+      // re-acking an already-acked message is a clean success, not an error.
+      const ok = markMessageAcked(id)
+      if (ok) { json(res, { ok: true, id, ack_at: getAgentMessage(id)?.ack_at ?? null }); return true }
+      json(res, { error: 'Message not found' }, 404)
+      return true
+    }
 
     // MG-SEC4 ownership (MAJOR-2): the PUT path accepted a status mutation from
     // ANY valid token on ANY message. Only the message RECIPIENT (the to-agent
@@ -293,6 +338,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       return true
     }
 
+    const result = parsed.result
     let ok = false
     if (newStatus === 'done') ok = markMessageDone(id, result)
     else if (newStatus === 'failed') ok = markMessageFailed(id, result)

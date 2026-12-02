@@ -34,7 +34,7 @@ function msg(over: Partial<AgentMessage>): AgentMessage {
     status: 'pending', result: null, created_at: NOW - 1000,
     delivered_at: null, completed_at: null, ack_expected: 0,
     priority: 'normal', in_reply_to: null, delegation_depth: 0,
-    delegation_parent_id: null,
+    delegation_parent_id: null, ack_at: null,
     ...over,
   }
 }
