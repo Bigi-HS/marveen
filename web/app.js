@@ -6861,10 +6861,13 @@ document.getElementById('saveConnectorBtn').addEventListener('click', async () =
 })
 
 // === Helpers ===
+// Escapes all five HTML metacharacters (& < > " '). Quote-escaping matters:
+// escapeHtml is used in double-quoted attribute contexts (value=, title=, alt=,
+// data-*=) where escaping only < > & leaves `"` free to break out into an event
+// handler = attribute-injection XSS. Escaping quotes is harmless in text context,
+// so this one escaper is safe everywhere. (card 2b4c8fe5)
 function escapeHtml(str) {
-  const d = document.createElement('div')
-  d.textContent = str
-  return d.innerHTML
+  return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 }
 
 // ============================================================
@@ -8581,8 +8584,10 @@ async function initSidebarBrand() {
 initSidebarBrand()
 
 // === Updates page ===
+// Retained as a named alias for the ~40 updates-page call sites; escapeHtml is now
+// the single hardened source of truth (card 2b4c8fe5).
 function escapeHtmlUpdates(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+  return escapeHtml(s)
 }
 
 function renderUpdatesBadge(status) {
