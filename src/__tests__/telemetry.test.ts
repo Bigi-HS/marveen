@@ -4,17 +4,22 @@
 // edge aggregation, route handler (POST + GET), and the FALSIFYING test
 // that gate-FAILs when emit is bypassed.
 
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import {
   migrateTelemetryTables,
   sanitizeMeta,
   insertTelemetryEvent,
+  insertTelemetryEventDedup,
   insertTelemetryBatch,
   queryTelemetryEdges,
   countTelemetryEvents,
   rollupTelemetryDay,
   purgeTelemetryRaw,
+  runTelemetryRollupJob,
+  maybeRunTelemetryRollup,
+  startTelemetryRollupTimer,
+  stopTelemetryRollupTimer,
   checkTelemetryFreshness,
   queryTelemetrySeries,
   type TelemetryEventInput,
@@ -370,6 +375,230 @@ describe('purgeTelemetryRaw', () => {
     const deleted = purgeTelemetryRaw(db, TEST_DAY)
     expect(deleted).toBe(1)
     expect(db.prepare('SELECT COUNT(*) FROM telemetry_event').pluck().get() as number).toBe(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// runTelemetryRollupJob -- MUST-1: today-cutoff (RACE-02 BLOCK)
+// ---------------------------------------------------------------------------
+//
+// The shared nightly job rolls up + purges ONLY days <= yesterday-UTC. It must
+// NEVER roll up or purge today, which is still being written: rolling up a
+// partial current day at 02:00 + checkpointing it means late same-day events
+// never re-aggregate, and the next night's purge (today now < beforeDay,
+// checkpointed) deletes them un-aggregated = silent permanent data loss.
+//
+// 02:00 UTC anchor on 2025-01-16. yesterday-UTC = 2025-01-15, today = 2025-01-16.
+const JOB_NOW_MS = 1736985600000 + 2 * 60 * 60 * 1000  // 2025-01-16 02:00:00 UTC
+const JOB_TODAY = '2025-01-16'
+const JOB_YESTERDAY = '2025-01-15'
+// noon UTC on each day (safely inside the day boundary in any sane TZ-free calc)
+const TODAY_TS = 1736985600000 + 12 * 60 * 60 * 1000       // 2025-01-16 12:00 UTC
+const YESTERDAY_TS = 1736899200000 + 12 * 60 * 60 * 1000   // 2025-01-15 12:00 UTC
+
+describe('runTelemetryRollupJob (today-cutoff)', () => {
+  it('rolls up yesterday but NOT today, and does not delete today raw', () => {
+    const db = fresh()
+    // seed today + yesterday
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', cost_usd: 0.01, ts: YESTERDAY_TS })
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', cost_usd: 0.02, ts: TODAY_TS })
+
+    const result = runTelemetryRollupJob(db, JOB_NOW_MS)
+
+    // (a) NO telemetry_daily row for today
+    const todayDaily = db.prepare('SELECT COUNT(*) FROM telemetry_daily WHERE day=?')
+      .pluck().get(JOB_TODAY) as number
+    expect(todayDaily).toBe(0)
+
+    // (b) today's raw rows are NOT deleted
+    const todayRaw = db.prepare(
+      "SELECT COUNT(*) FROM telemetry_event WHERE date(ts/1000,'unixepoch')=?"
+    ).pluck().get(JOB_TODAY) as number
+    expect(todayRaw).toBe(1)
+
+    // (c) yesterday IS rolled up ...
+    const ydayDaily = db.prepare('SELECT COUNT(*) FROM telemetry_daily WHERE day=?')
+      .pluck().get(JOB_YESTERDAY) as number
+    expect(ydayDaily).toBe(1)
+    // ... and (after checkpoint) its raw is purged (purge beforeDay=today deletes
+    // every checkpointed day < today -- i.e. yesterday)
+    const ydayRaw = db.prepare(
+      "SELECT COUNT(*) FROM telemetry_event WHERE date(ts/1000,'unixepoch')=?"
+    ).pluck().get(JOB_YESTERDAY) as number
+    expect(ydayRaw).toBe(0)
+
+    expect(result.rolled_up_count).toBeGreaterThan(0)
+    expect(result.purged_count).toBe(1)
+  })
+
+  it('is idempotent -- a second run yields no duplicate daily rows', () => {
+    const db = fresh()
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', cost_usd: 0.01, ts: YESTERDAY_TS })
+    runTelemetryRollupJob(db, JOB_NOW_MS)
+    runTelemetryRollupJob(db, JOB_NOW_MS)
+    const total = db.prepare('SELECT COUNT(*) FROM telemetry_daily').pluck().get() as number
+    expect(total).toBe(1)
+  })
+
+  it('accepts an explicit beforeDay override (manual ops), still cuts off at that day', () => {
+    const db = fresh()
+    // event two days before today
+    const twoDaysAgoTs = YESTERDAY_TS - 24 * 60 * 60 * 1000  // 2025-01-14 12:00 UTC
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: twoDaysAgoTs })
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: YESTERDAY_TS })
+    // override: only purge strictly before yesterday (keep yesterday raw)
+    const result = runTelemetryRollupJob(db, JOB_NOW_MS, { beforeDay: JOB_YESTERDAY })
+    // yesterday still rolled up (targetDay is always yesterday) ...
+    expect(db.prepare('SELECT COUNT(*) FROM telemetry_daily WHERE day=?')
+      .pluck().get(JOB_YESTERDAY) as number).toBe(1)
+    // ... but override beforeDay=yesterday means yesterday's raw is NOT purged
+    expect(db.prepare("SELECT COUNT(*) FROM telemetry_event WHERE date(ts/1000,'unixepoch')=?")
+      .pluck().get(JOB_YESTERDAY) as number).toBe(1)
+    expect(result.purged_count).toBe(0)  // 2025-01-14 has no checkpoint, so nothing purged
+  })
+})
+
+// ---------------------------------------------------------------------------
+// maybeRunTelemetryRollup -- MUST-2: in-process deterministic timer guard
+// ---------------------------------------------------------------------------
+//
+// The scheduling mechanism is an in-process timer (modeled on startWalMaintenance),
+// NOT a scheduled_tasks agent-wake. maybeRunTelemetryRollup is the pure,
+// test-drivable decision core: given nowMs + a persisted "last-run UTC day"
+// guard (stored in telemetry_rollup_checkpoint under a sentinel key), it runs
+// runTelemetryRollupJob at most ONCE per UTC day, only in the post-02:00 window.
+describe('maybeRunTelemetryRollup (timer guard)', () => {
+  // 01:30 UTC = before the 02:00 window; 02:30 UTC = inside it; next-day 02:30.
+  const BEFORE_WINDOW = 1736985600000 + 1 * 60 * 60 * 1000 + 30 * 60 * 1000  // 2025-01-16 01:30
+  const IN_WINDOW = 1736985600000 + 2 * 60 * 60 * 1000 + 30 * 60 * 1000      // 2025-01-16 02:30
+  const IN_WINDOW_LATER = IN_WINDOW + 60 * 60 * 1000                          // 2025-01-16 03:30
+  const NEXT_DAY = IN_WINDOW + 24 * 60 * 60 * 1000                            // 2025-01-17 02:30
+
+  it('does NOT run before the 02:00 UTC window', () => {
+    const db = fresh()
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: YESTERDAY_TS })
+    const ran = maybeRunTelemetryRollup(db, BEFORE_WINDOW)
+    expect(ran).toBeNull()
+  })
+
+  it('runs exactly once in the window and records the last-run day', () => {
+    const db = fresh()
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: YESTERDAY_TS })
+    const first = maybeRunTelemetryRollup(db, IN_WINDOW)
+    expect(first).not.toBeNull()
+    expect(first!.rolled_up_count).toBeGreaterThan(0)
+  })
+
+  it('does NOT double-run on a second tick the same UTC day', () => {
+    const db = fresh()
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: YESTERDAY_TS })
+    const first = maybeRunTelemetryRollup(db, IN_WINDOW)
+    expect(first).not.toBeNull()
+    const second = maybeRunTelemetryRollup(db, IN_WINDOW_LATER)
+    expect(second).toBeNull()   // guard blocks the same-day re-run
+  })
+
+  it('runs again the NEXT UTC day', () => {
+    const db = fresh()
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: YESTERDAY_TS })
+    expect(maybeRunTelemetryRollup(db, IN_WINDOW)).not.toBeNull()
+    // seed an event dated 2025-01-16 so the next-day run has yesterday to roll
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: TODAY_TS })
+    const next = maybeRunTelemetryRollup(db, NEXT_DAY)
+    expect(next).not.toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// startTelemetryRollupTimer -- MUST-2: the TIMER PATH actually fires the job
+// ---------------------------------------------------------------------------
+//
+// Proves the in-process timer (not just the pure guard) invokes the rollup. We
+// pin the system clock inside the 02:00 UTC window with fake timers so a timer
+// tick lands in the run window, and assert the job ran EXACTLY once per UTC day:
+// a second tick the same day does NOT double-run.
+describe('startTelemetryRollupTimer (timer path fires)', () => {
+  afterEach(() => {
+    stopTelemetryRollupTimer()
+    vi.useRealTimers()
+  })
+
+  it('fires the rollup exactly once per day on timer ticks', () => {
+    const db = fresh()
+    insertTelemetryEvent(db, { actor: 'dave', verb: 'cost', ts: YESTERDAY_TS })
+    // pin wall clock to 2025-01-16 02:30 UTC (inside the window)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(1736985600000 + 2 * 60 * 60 * 1000 + 30 * 60 * 1000))
+
+    startTelemetryRollupTimer(() => db, 1000)  // 1s tick for the test
+    expect(db.prepare('SELECT COUNT(*) FROM telemetry_daily').pluck().get() as number).toBe(0)
+
+    vi.advanceTimersByTime(1000)  // first tick -> runs
+    const afterFirst = db.prepare('SELECT COUNT(*) FROM telemetry_daily').pluck().get() as number
+    expect(afterFirst).toBe(1)
+
+    vi.advanceTimersByTime(1000)  // second tick, same UTC day -> guard blocks
+    const afterSecond = db.prepare('SELECT COUNT(*) FROM telemetry_daily').pluck().get() as number
+    expect(afterSecond).toBe(1)  // no double-run, no dup rows
+  })
+
+  it('is idempotent on start (one timer per process)', () => {
+    const db = fresh()
+    const t1 = startTelemetryRollupTimer(() => db, 60_000)
+    const t2 = startTelemetryRollupTimer(() => db, 60_000)
+    expect(t1).toBe(t2)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// insertTelemetryEventDedup -- MUST-4: RACE-01 typed-dup error-path
+// ---------------------------------------------------------------------------
+//
+// A dup meta.event_key collides with the partial UNIQUE index. The plain
+// insertTelemetryEvent THROWS (SQLITE_CONSTRAINT -> generic 500). The dedup
+// path catches the constraint error and returns a typed { duplicate: true }
+// sentinel so a future Tier-B outbox treats a dedup collision as ACK, not retry.
+describe('insertTelemetryEventDedup (typed-dup)', () => {
+  it('returns a rowid on first insert', () => {
+    const db = fresh()
+    const r = insertTelemetryEventDedup(db, {
+      actor: 'dave', verb: 'cost', meta: { event_key: 'k1' },
+    })
+    expect(r.duplicate).toBe(false)
+    expect(r.id).toBeGreaterThan(0)
+  })
+
+  it('surfaces a typed duplicate (no throw, no 500) on a dup event_key', () => {
+    const db = fresh()
+    const first = insertTelemetryEventDedup(db, {
+      actor: 'dave', verb: 'cost', meta: { event_key: 'dup-key' },
+    })
+    expect(first.duplicate).toBe(false)
+    const second = insertTelemetryEventDedup(db, {
+      actor: 'thor', verb: 'cost', meta: { event_key: 'dup-key' },
+    })
+    expect(second.duplicate).toBe(true)
+    expect(second.id).toBeNull()
+    // only ONE row persisted
+    const count = db.prepare('SELECT COUNT(*) FROM telemetry_event').pluck().get() as number
+    expect(count).toBe(1)
+  })
+
+  it('does NOT dedup events with no event_key (the index is partial)', () => {
+    const db = fresh()
+    const a = insertTelemetryEventDedup(db, { actor: 'dave', verb: 'cost' })
+    const b = insertTelemetryEventDedup(db, { actor: 'dave', verb: 'cost' })
+    expect(a.duplicate).toBe(false)
+    expect(b.duplicate).toBe(false)
+    expect(db.prepare('SELECT COUNT(*) FROM telemetry_event').pluck().get() as number).toBe(2)
+  })
+
+  it('re-throws a non-constraint error (does not mask real failures)', () => {
+    const db = fresh()
+    db.close()  // force a genuine DB error that is NOT a UNIQUE constraint
+    expect(() => insertTelemetryEventDedup(db, {
+      actor: 'dave', verb: 'cost', meta: { event_key: 'x' },
+    })).toThrow()
   })
 })
 

@@ -147,6 +147,45 @@ export function insertTelemetryEvent(
   return info.lastInsertRowid as number
 }
 
+// ---------------------------------------------------------------------------
+// Dedup insert (RACE-01) — typed duplicate result, NOT a 500
+// ---------------------------------------------------------------------------
+
+// Result of a dedup-aware insert.
+//   { duplicate: false, id }   -> row inserted, rowid returned
+//   { duplicate: true,  id: null } -> a row with the same meta.event_key already
+//                                     exists (partial UNIQUE index idx_tel_event_key)
+// The single sync writer (db.ts) + the UNIQUE index are the idempotency boundary
+// (no in-process race). This surfaces a dedup collision as a TYPED result so a
+// future Tier-B outbox can treat it as an ACK (dedup success), not a retriable
+// 500. Non-constraint errors are re-thrown unchanged — we only soften the
+// specific UNIQUE-constraint violation, never a genuine DB failure.
+export interface DedupInsertResult {
+  duplicate: boolean
+  id: number | null
+}
+
+// SQLite's better-sqlite3 surfaces a UNIQUE violation as a SqliteError with
+// code 'SQLITE_CONSTRAINT_UNIQUE' (or the generic 'SQLITE_CONSTRAINT').
+function isUniqueConstraintError(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code
+  return code === 'SQLITE_CONSTRAINT_UNIQUE' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY'
+}
+
+export function insertTelemetryEventDedup(
+  db: Database.Database,
+  input: TelemetryEventInput,
+  nowMs = Date.now(),
+): DedupInsertResult {
+  try {
+    const id = insertTelemetryEvent(db, input, nowMs)
+    return { duplicate: false, id }
+  } catch (err) {
+    if (isUniqueConstraintError(err)) return { duplicate: true, id: null }
+    throw err
+  }
+}
+
 // Batch insert (array). Each item goes through the same sanitizeMeta guard.
 // Wrapped in a transaction for atomicity.
 export function insertTelemetryBatch(
@@ -314,6 +353,119 @@ export function purgeTelemetryRaw(
     total += stmt.run(d).changes
   }
   return total
+}
+
+// ---------------------------------------------------------------------------
+// Nightly rollup JOB — today-cutoff (RACE-02 BLOCK) + in-process timer guard
+// ---------------------------------------------------------------------------
+
+// Shared nightly job: roll up yesterday-UTC and purge every checkpointed day
+// strictly before today-UTC. It NEVER rolls up or purges today, which is still
+// being written — rolling up the partial current day and checkpointing it would
+// let late same-day events never re-aggregate, and the next night's purge would
+// then delete them un-aggregated (silent permanent data loss). Both the API
+// endpoint and the in-process timer call THIS one function.
+//
+// targetDay (rollup) is always yesterday-UTC.
+// beforeDay (purge)  defaults to today-UTC (so yesterday is purged after its
+//   checkpoint lands); an explicit opts.beforeDay overrides it for manual ops.
+export interface RollupJobResult {
+  rolled_up_count: number
+  purged_count: number
+}
+
+function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10)
+}
+
+export function runTelemetryRollupJob(
+  db: Database.Database,
+  nowMs = Date.now(),
+  opts: { beforeDay?: string } = {},
+): RollupJobResult {
+  const today = utcDay(nowMs)
+  const yesterday = utcDay(nowMs - 86_400_000)
+  const beforeDay = opts.beforeDay ?? today
+
+  const rolled_up_count = rollupTelemetryDay(db, yesterday, nowMs)
+  const purged_count = purgeTelemetryRaw(db, beforeDay)
+  return { rolled_up_count, purged_count }
+}
+
+// In-process timer guard (modeled on startWalMaintenance). Pure, test-drivable
+// decision core: run runTelemetryRollupJob at most ONCE per UTC day, and only in
+// the post-02:00 UTC window. The "last-run day" is persisted in
+// telemetry_rollup_checkpoint under a sentinel key (survives a process restart,
+// so a crash-loop near 02:00 cannot re-run the job repeatedly). Returns the job
+// result if it ran, else null.
+export const ROLLUP_LAST_RUN_KEY = '__rollup_last_run__'
+const ROLLUP_HOUR_UTC = 2
+
+function getRollupLastRunDay(db: Database.Database): string | null {
+  const row = db.prepare(
+    'SELECT completed_at FROM telemetry_rollup_checkpoint WHERE day = ?'
+  ).get(ROLLUP_LAST_RUN_KEY) as { completed_at: number } | undefined
+  if (!row) return null
+  return utcDay(row.completed_at)
+}
+
+function setRollupLastRun(db: Database.Database, nowMs: number): void {
+  db.prepare(`
+    INSERT OR REPLACE INTO telemetry_rollup_checkpoint (day, completed_at)
+    VALUES (?, ?)
+  `).run(ROLLUP_LAST_RUN_KEY, nowMs)
+}
+
+export function maybeRunTelemetryRollup(
+  db: Database.Database,
+  nowMs = Date.now(),
+): RollupJobResult | null {
+  const now = new Date(nowMs)
+  // Only inside the post-02:00 UTC window.
+  if (now.getUTCHours() < ROLLUP_HOUR_UTC) return null
+  // At most once per UTC day.
+  const today = utcDay(nowMs)
+  if (getRollupLastRunDay(db) === today) return null
+
+  const result = runTelemetryRollupJob(db, nowMs)
+  setRollupLastRun(db, nowMs)
+  return result
+}
+
+// How often the in-process timer wakes to EVALUATE whether to run the rollup.
+// The per-UTC-day guard in maybeRunTelemetryRollup ensures the job itself still
+// fires at most once/day regardless of tick frequency; a 30-min tick means the
+// job lands within ~30 min of 02:00 UTC. Env-overridable for tests/tuning.
+export const ROLLUP_TICK_INTERVAL_MS =
+  Number(process.env.NOA_TELEMETRY_ROLLUP_TICK_MS) || 30 * 60 * 1000
+
+let _rollupTimer: ReturnType<typeof setInterval> | null = null
+
+// Start the in-process rollup timer (modeled on startWalMaintenance). Idempotent
+// (one timer per process). Fail-open: a rollup error is swallowed so the job can
+// never take down the server. The timer is unref'd so it does not keep the event
+// loop alive on its own. getDb is injected so this stays decoupled from db.ts.
+export function startTelemetryRollupTimer(
+  getDb: () => Database.Database,
+  intervalMs: number = ROLLUP_TICK_INTERVAL_MS,
+): ReturnType<typeof setInterval> {
+  if (_rollupTimer) return _rollupTimer
+  _rollupTimer = setInterval(() => {
+    try {
+      maybeRunTelemetryRollup(getDb())
+    } catch {
+      /* fail-open: never let the rollup job take down the server */
+    }
+  }, intervalMs)
+  if (typeof _rollupTimer.unref === 'function') _rollupTimer.unref()
+  return _rollupTimer
+}
+
+export function stopTelemetryRollupTimer(): void {
+  if (_rollupTimer) {
+    clearInterval(_rollupTimer)
+    _rollupTimer = null
+  }
 }
 
 // ---------------------------------------------------------------------------
