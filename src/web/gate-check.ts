@@ -239,7 +239,7 @@ export function requiredReviewers(
 // post-recusal). See store/specs/v2-gate-risk-matrix.md.
 // ---------------------------------------------------------------------------
 
-export const RISK_TAGS = ['security', 'credential', 'destructive', 'input-parsing', 'exec', 'detector-dod'] as const
+export const RISK_TAGS = ['security', 'credential', 'destructive', 'input-parsing', 'exec', 'detector-dod', 'detector-fp-bypass-missing'] as const
 export type Tag = (typeof RISK_TAGS)[number]
 export const RISK_LEVELS = ['low', 'medium', 'high'] as const
 export type RiskLevel = (typeof RISK_LEVELS)[number]
@@ -322,6 +322,48 @@ export function detectorPathTags(filename: string): Tag[] {
   return isDetectorPath(filename) ? ['detector-dod'] : []
 }
 
+// v2-P1 §2 Pillar-2 enforcement (card 8698b168, spec store/v2-spec-p1-detector.md).
+//
+// FP-bypass fixture requirement: when a PR modifies a detector/watchdog/guard/keeper
+// file, the diff MUST include at least one FP-bypass test fixture demonstrating that
+// the detector does NOT fire on a known benign/transient case (§3 taxonómia).
+//
+// If the diff has a detector path but NO test file with an FP-bypass pattern, emit
+// `detector-fp-bypass-missing` (medium, routes to Thor). This is a CONTENT check on
+// the detector PR diff, not a path-only flag.
+//
+// FP-bypass patterns: assertNotIn, assertFalse, .not.to, expect.*not, NOT_TRIGGER,
+// benign, fp-bypass, false.positive, no.*warning (case-insensitive). The check
+// looks at test files only (*.test.ts, *_test.py, test_*.py, *.spec.ts) to avoid
+// matching incidental negations in the production code.
+//
+// Fail-direction: fail-silent. If no detector path is touched, the check is a no-op.
+// If we can't find a test file, we emit the finding (fail-closed on the DoD side).
+
+const FP_BYPASS_LINE_RE = /assertNotIn|assertFalse|\.not\b|expect.*(?:not|false)\b|NOT_TRIGGER|benign|fp.bypass|false.positive|no.*warning|not.*trigger|not.*emit/i
+
+function isTestFile(filename: string): boolean {
+  const f = filename.toLowerCase()
+  return (
+    f.includes('.test.') || f.includes('_test.') || f.includes('/test_') ||
+    f.includes('__tests__') || f.includes('.spec.')
+  )
+}
+
+export function detectorFpBypassTags(files: PrFileDiff[]): Tag[] {
+  const hasDetectorPath = files.some(f => isDetectorPath(f.filename))
+  if (!hasDetectorPath) return []
+
+  // Look for an FP-bypass pattern in any test file added line.
+  const hasFpBypassFixture = files.some(f =>
+    isTestFile(f.filename) &&
+    f.patchPresent &&
+    f.addedLines.some(line => FP_BYPASS_LINE_RE.test(line)),
+  )
+
+  return hasFpBypassFixture ? [] : ['detector-fp-bypass-missing']
+}
+
 // Content-tag signals, matched against ADDED lines only (so removing a dangerous
 // line never ADDS a tag, and unrelated context never trips one). Conservative:
 // a match ADDS a tag; over-matching is safe (a harmless extra chad seat), a
@@ -385,7 +427,7 @@ const HIGH_TAGS: readonly Tag[] = ['security', 'credential', 'destructive']
 // `detector-dod` (card 84b89210) is a medium DoD-applicability flag -- it marks a
 // detector/watchdog PR that must satisfy the Definition-of-Done checklist, not a
 // security sink. It routes to the existing thor seat (requiredSeatsForRisk), not chad.
-const MEDIUM_TAGS: readonly Tag[] = ['input-parsing', 'exec', 'detector-dod']
+const MEDIUM_TAGS: readonly Tag[] = ['input-parsing', 'exec', 'detector-dod', 'detector-fp-bypass-missing']
 
 // The tag -> risk-level rule (max-wins). Extracted as the SINGLE SOURCE of the
 // level derivation (card c81ce4bf): both classifyDiffRisk (diff-derived tags)
@@ -414,6 +456,8 @@ export function classifyDiffRisk(files: PrFileDiff[]): DiffRisk {
       for (const t of contentTags(f.addedLines)) tags.add(t)
     }
   }
+  // v2-P1 §2 Pillar-2: FP-bypass fixture check across the whole diff (card 8698b168).
+  for (const t of detectorFpBypassTags(files)) tags.add(t)
   const tagList = [...tags].sort()
   const level = levelForTags(tagList)
   return { tags: tagList, level, unknown }
@@ -431,12 +475,13 @@ export function requiredSeatsForRisk(
   hasUxReviewLabel?: boolean,
 ): Reviewer[] {
   const qa = getQaSeat()
-  // `detector-dod` (card 84b89210) routes to the qa (thor) seat -- ALWAYS in the
-  // floor -- so it must NOT trip the chad trigger on its own. Chad fires for any
-  // SECURITY-relevant tag (security/credential/destructive/input-parsing/exec) or
-  // unknown content, exactly as before. The detector-dod tag makes the DoD
-  // checklist explicit and surfaced for thor; it never adds a new/unowned seat.
-  const chadTags = risk.tags.filter((t) => t !== 'detector-dod')
+  // `detector-dod` (card 84b89210) and `detector-fp-bypass-missing` (card 8698b168)
+  // both route to the qa (thor) seat -- ALWAYS in the floor -- so neither must trip
+  // the chad trigger on its own. Both are DoD-completeness flags, not security sinks.
+  // Chad fires for SECURITY-relevant tags (security/credential/destructive/input-parsing/exec)
+  // or unknown content. Excluding both DoD flags here keeps the seat count consistent.
+  const DOD_ONLY_TAGS = new Set<string>(['detector-dod', 'detector-fp-bypass-missing'])
+  const chadTags = risk.tags.filter((t) => !DOD_ONLY_TAGS.has(t))
   const base: Reviewer[] = (chadTags.length > 0 || risk.unknown) ? [qa, 'dave', 'chad'] : [qa, 'dave']
   if (uiTouched || hasUxReviewLabel) base.push('design')
   return base
