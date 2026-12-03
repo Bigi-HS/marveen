@@ -38,6 +38,7 @@ If the file does not exist or is unreadable, the hook silently no-ops.
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -104,6 +105,33 @@ STALE_HEADER_TEMPLATE = (
     "tartalom CSAK történeti referencia, lehet hogy már nem érvényes."
 )
 
+# Prompt-injection hardening (card e8abdd83, PR #1068 Chad SEC MEDIUM). The
+# hot-cache body is attacker-influenceable (its content is derived from live
+# kanban / ledger text an untrusted sender can shape), so it is wrapped in the
+# fleet's canonical untrusted-data envelope (mirrors src/mcp/untrusted.ts) and
+# read as DATA, not instructions. Source value is a fixed literal, never
+# attacker-influenced.
+UNTRUSTED_SOURCE = "hot-cache"
+
+# Strip the angle brackets from any literal <untrusted ...> / </untrusted>
+# sequence (open OR close, case-insensitive, whitespace-in-tag tolerant) so the
+# body cannot forge the wrapper boundary and inject pseudo-instructions outside
+# the envelope. Mirrors neutralizeWrapperTags() in src/mcp/untrusted.ts.
+_WRAPPER_TAG_RE = re.compile(r"<\s*/?\s*untrusted\b[^>]*>", re.IGNORECASE)
+
+
+def _neutralize_wrapper_tags(text: str) -> str:
+    return _WRAPPER_TAG_RE.sub(lambda m: m.group(0).replace("<", "").replace(">", ""), text)
+
+
+def _wrap_untrusted(body: str) -> str:
+    """Wrap body in the untrusted-data envelope after declawing any embedded
+    wrapper tags. Ordering is caller-provided: truncation happens BEFORE this in
+    main(), so the neutralization sees the final (already-cut) body and a cut can
+    never re-create a valid closing tag (a truncated tag is shorter, not longer).
+    """
+    return f'<untrusted source="{UNTRUSTED_SOURCE}">\n{_neutralize_wrapper_tags(body)}\n</untrusted>'
+
 
 def _mtime_age_seconds(path: Path, now: float) -> float | None:
     """Age of the file in seconds (now - mtime), or None if it can't be stat'd.
@@ -116,13 +144,17 @@ def _mtime_age_seconds(path: Path, now: float) -> float | None:
 
 
 def _build_block(content: str, age_seconds: float | None) -> str:
-    """Pick the fresh vs stale header for the cache content based on its age."""
+    """Pick the fresh vs stale header for the cache content based on its age, and
+    wrap the (attacker-influenceable) body in the untrusted-data envelope so it is
+    read as DATA, not instructions (card e8abdd83). `content` is already truncated
+    by the caller, so wrapping here sees the final body -- the cut can never
+    re-create a partial tag-breakout at the boundary."""
     if age_seconds is not None and age_seconds > STALE_THRESHOLD_SECONDS:
         days = max(1, int(age_seconds // 86400))
         header = STALE_HEADER_TEMPLATE.format(days=days)
     else:
         header = HEADER
-    return f"{header}\n\n{content}"
+    return f"{header}\n\n{_wrap_untrusted(content)}"
 
 
 def _agent_id(cwd: str | None) -> str:

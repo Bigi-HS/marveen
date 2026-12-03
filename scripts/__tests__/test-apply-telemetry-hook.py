@@ -482,6 +482,38 @@ class TestCompactMatcherWiring(unittest.TestCase):
             self.assertEqual(len(compact_entries), 1,
                 "hot-cache-sessionstart.py must appear exactly once in SessionStart")
 
+    def test_patcher_and_live_settings_compact_timeout_match(self):
+        """Thor correctness LOW (card e8abdd83): the live .claude/settings.json
+        compact-matcher hot-cache-sessionstart entry must carry the SAME timeout
+        as the patcher's SESSION_START_COMPACT_ENTRY (the source of truth a fresh
+        patch would write). They drifted (settings=5 vs patcher=15); this guards
+        the regression."""
+        if not PATCHER_PATH.exists():
+            self.skipTest("apply-telemetry-hook.py not yet implemented")
+        mod = _load_patcher()
+
+        patcher_timeout = mod.SESSION_START_COMPACT_ENTRY["hooks"][0]["timeout"]
+
+        live_settings_path = REPO_ROOT / ".claude" / "settings.json"
+        self.assertTrue(live_settings_path.is_file(), "live settings.json must exist")
+        live = json.loads(live_settings_path.read_text(encoding="utf-8"))
+        compact_timeouts = [
+            h.get("timeout")
+            for entry in live.get("hooks", {}).get("SessionStart", [])
+            if entry.get("matcher") == "compact"
+            for h in entry.get("hooks", [])
+            if "hot-cache-sessionstart.py" in h.get("command", "")
+        ]
+        self.assertEqual(
+            len(compact_timeouts), 1,
+            "exactly one compact-matcher hot-cache-sessionstart entry expected",
+        )
+        self.assertEqual(
+            compact_timeouts[0], patcher_timeout,
+            f"live compact timeout {compact_timeouts[0]} must match patcher "
+            f"SESSION_START_COMPACT_ENTRY timeout {patcher_timeout}",
+        )
+
     def test_compact_matcher_presence_verify_hot_cache_script(self):
         """If hot-cache-sessionstart.py is absent, compact-matcher is NOT wired."""
         if not PATCHER_PATH.exists():
