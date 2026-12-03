@@ -191,6 +191,67 @@ describe('isTrustedPeer — typical dev-team scenario', () => {
   })
 })
 
+describe('isTrustedPeer — sibling-of-main trust (rule 4.5)', () => {
+  // Two agents both reporting to the current main id are trusted peers.
+  it('trusts two agents who both report directly to MAIN', () => {
+    const ctx = makeCtx({
+      claudia: { reportsTo: 'main', delegatesTo: [], trustFrom: [] },
+      forge: { reportsTo: 'main', delegatesTo: [], trustFrom: [] },
+    })
+    expect(isTrustedPeer('claudia', 'forge', ctx)).toBe(true)
+    expect(isTrustedPeer('forge', 'claudia', ctx)).toBe(true)
+  })
+
+  it('trusts siblings of MAIN via a legacy-id canonical resolver', () => {
+    // Simulates the fleet after a main-agent rename (e.g. 'marveen' → 'noa'):
+    // agents still carry reportsTo='marveen' in their configs but the resolver
+    // maps it to the current mainAgentId 'noa'. Without the resolver, the
+    // literal 'marveen' !== 'noa' check would return false (the original bug).
+    const ctx: TrustContext = {
+      mainAgentId: 'noa',
+      isKnownAgent: (n) => ['noa', 'claudia', 'forge', 'marveen'].includes(n),
+      readAgentTeam: (n) => {
+        const teams: Record<string, TeamConfigForTrust> = {
+          claudia: { reportsTo: 'marveen', delegatesTo: [], trustFrom: [] },
+          forge:   { reportsTo: 'marveen', delegatesTo: [], trustFrom: [] },
+        }
+        return teams[n] ?? { reportsTo: null, delegatesTo: [], trustFrom: [] }
+      },
+      canonicalAgentId: (id) => (id === 'marveen' ? 'noa' : id),
+    }
+    expect(isTrustedPeer('claudia', 'forge', ctx)).toBe(true)
+    expect(isTrustedPeer('forge', 'claudia', ctx)).toBe(true)
+  })
+
+  it('does NOT trust siblings of a non-main parent (preserves "no false trust for strangers")', () => {
+    // The 'leader' id maps to itself (not main), so rule 4.5 must not fire.
+    const ctx = makeCtx({
+      a: { reportsTo: 'leader', delegatesTo: [], trustFrom: [] },
+      b: { reportsTo: 'leader', delegatesTo: [], trustFrom: [] },
+      leader: { reportsTo: null, delegatesTo: [], trustFrom: [] },
+    })
+    expect(isTrustedPeer('a', 'b', ctx)).toBe(false)
+    expect(isTrustedPeer('b', 'a', ctx)).toBe(false)
+  })
+
+  it('does NOT trust agents with different parents even if both are known', () => {
+    const ctx = makeCtx({
+      x: { reportsTo: 'main', delegatesTo: [], trustFrom: [] },
+      y: { reportsTo: 'other', delegatesTo: [], trustFrom: [] },
+      other: { reportsTo: null, delegatesTo: [], trustFrom: [] },
+    })
+    expect(isTrustedPeer('x', 'y', ctx)).toBe(false)
+  })
+
+  it('does NOT trust via rule 4.5 when one agent has null reportsTo', () => {
+    const ctx = makeCtx({
+      x: { reportsTo: 'main', delegatesTo: [], trustFrom: [] },
+      y: { reportsTo: null, delegatesTo: [], trustFrom: [] },
+    })
+    expect(isTrustedPeer('x', 'y', ctx)).toBe(false)
+  })
+})
+
 describe('isTrustedPeer — custom mainAgentId', () => {
   // The helper must respect the caller's MAIN id, not hard-code "main".
   const ctx = makeCtx({

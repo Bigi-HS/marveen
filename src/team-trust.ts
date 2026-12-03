@@ -30,6 +30,11 @@ export interface TrustContext {
   mainAgentId: string
   isKnownAgent(name: string): boolean
   readAgentTeam(name: string): TeamConfigForTrust
+  // Optional resolver for legacy main-agent id aliases (e.g. 'marveen' → 'noa'
+  // after a rename). Used by rule 4.5. Without it the check is a literal
+  // mainAgentId comparison so existing tests that do not supply a resolver are
+  // unaffected.
+  canonicalAgentId?: (id: string) => string
 }
 
 /**
@@ -64,6 +69,19 @@ export function isTrustedPeer(from: string, to: string, ctx: TrustContext): bool
 
   const fromTeam = ctx.readAgentTeam(from)
   const toTeam = ctx.readAgentTeam(to)
+
+  // Rule 4.5: siblings of main — both agents explicitly report to an entity that
+  // maps to MAIN (handles legacy id aliases, e.g. 'marveen' → 'noa' after a
+  // main-agent rename). Restricts sibling trust to MAIN-reporting agents only:
+  // two agents who both report to a non-main known parent do NOT gain automatic
+  // sibling trust — they must declare edges via delegatesTo / trustFrom. This
+  // preserves the "no false trust for strangers" invariant for sub-teams.
+  {
+    const canonical = ctx.canonicalAgentId ?? ((id: string) => id)
+    const parentA = fromTeam.reportsTo != null ? canonical(fromTeam.reportsTo) : null
+    const parentB = toTeam.reportsTo != null ? canonical(toTeam.reportsTo) : null
+    if (parentA === ctx.mainAgentId && parentA === parentB) return true
+  }
 
   if (fromTeam.reportsTo === to) return true
   if (toTeam.reportsTo === from) return true
