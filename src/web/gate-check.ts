@@ -239,7 +239,7 @@ export function requiredReviewers(
 // post-recusal). See store/specs/v2-gate-risk-matrix.md.
 // ---------------------------------------------------------------------------
 
-export const RISK_TAGS = ['security', 'credential', 'destructive', 'input-parsing', 'exec', 'detector-dod', 'detector-fp-bypass-missing'] as const
+export const RISK_TAGS = ['security', 'credential', 'destructive', 'input-parsing', 'exec', 'detector-dod', 'detector-fp-bypass-missing', 'terminal-exec-exposure'] as const
 export type Tag = (typeof RISK_TAGS)[number]
 export const RISK_LEVELS = ['low', 'medium', 'high'] as const
 export type RiskLevel = (typeof RISK_LEVELS)[number]
@@ -423,7 +423,59 @@ export function contentTags(addedLines: string[]): Tag[] {
   return [...tags]
 }
 
-const HIGH_TAGS: readonly Tag[] = ['security', 'credential', 'destructive']
+// ---------------------------------------------------------------------------
+// terminal-exec-exposure (card bb2498e5): write-PTY / remote-terminal surface.
+//
+// A PR that enables write-access to a web terminal is a RCE-class surface:
+// the original gap (PR #1116, mobile session-viewer) was classified low because
+// no path pattern matched `src/web/routes/agent-terminal.ts`, so Chad was not
+// auto-required and a missing basic-auth write-mode guard went unreviewed.
+//
+// Two complementary detectors, both emit HIGH 'terminal-exec-exposure':
+//   (a) Path-based umbrella: known terminal-serving routes + any src/web path
+//       with 'ttyd' in the basename; PTY files anywhere under src/ or scripts/.
+//   (b) Content-based: added lines that enable write-mode on a PTY/terminal
+//       interface (writeOnly:false, node-pty spawn, xterm instantiation, ttyd).
+// Either trigger is sufficient (conservative: a false positive only adds Chad).
+// ---------------------------------------------------------------------------
+
+function isTerminalExecPath(filename: string): boolean {
+  if (typeof filename !== 'string' || filename.length === 0) return false
+  const f = filename.toLowerCase()
+  // Known terminal-serving route (the agent web-terminal, write-access surface).
+  if (f === 'src/web/routes/agent-terminal.ts') return true
+  const base = f.split('/').pop() ?? f
+  // Any src/web file whose basename contains 'ttyd' (web terminal daemon integration).
+  if (f.startsWith('src/web/') && base.includes('ttyd')) return true
+  // PTY-related files under src/ or scripts/ (e.g. pty-bridge.ts, pty-manager.ts).
+  if ((f.startsWith('src/') || f.startsWith('scripts/')) && base.includes('pty')) return true
+  return false
+}
+
+// Content patterns for terminal/PTY write-exposure.
+// writeOnly:false is the specific pattern that enabled write mode in PR #1116.
+// node-pty / pty.spawn signal programmatic PTY management.
+// xterm signals a web terminal emulator frontend being wired up.
+// ttyd anywhere in added code = a web terminal daemon reference.
+const TERMINAL_EXEC_CONTENT_RE: RegExp[] = [
+  /\bttyd\b/,
+  /\bnode-pty\b|\bpty\.spawn\s*\(/,
+  /\bwriteOnly\s*:\s*false\b/i,
+  /\bxterm\b/,
+]
+
+export function terminalExecTags(files: PrFileDiff[]): Tag[] {
+  const hasTerminalPath = files.some(f => isTerminalExecPath(f.filename))
+  if (hasTerminalPath) return ['terminal-exec-exposure']
+  const hasTerminalContent = files.some(f =>
+    f.patchPresent && f.addedLines.some(line =>
+      TERMINAL_EXEC_CONTENT_RE.some(re => re.test(line))
+    )
+  )
+  return hasTerminalContent ? ['terminal-exec-exposure'] : []
+}
+
+const HIGH_TAGS: readonly Tag[] = ['security', 'credential', 'destructive', 'terminal-exec-exposure']
 // `detector-dod` (card 84b89210) is a medium DoD-applicability flag -- it marks a
 // detector/watchdog PR that must satisfy the Definition-of-Done checklist, not a
 // security sink. It routes to the existing thor seat (requiredSeatsForRisk), not chad.
@@ -458,6 +510,8 @@ export function classifyDiffRisk(files: PrFileDiff[]): DiffRisk {
   }
   // v2-P1 §2 Pillar-2: FP-bypass fixture check across the whole diff (card 8698b168).
   for (const t of detectorFpBypassTags(files)) tags.add(t)
+  // card bb2498e5: write-PTY / remote-terminal surface -> terminal-exec-exposure (HIGH).
+  for (const t of terminalExecTags(files)) tags.add(t)
   const tagList = [...tags].sort()
   const level = levelForTags(tagList)
   return { tags: tagList, level, unknown }
@@ -478,8 +532,10 @@ export function requiredSeatsForRisk(
   // `detector-dod` (card 84b89210) and `detector-fp-bypass-missing` (card 8698b168)
   // both route to the qa (thor) seat -- ALWAYS in the floor -- so neither must trip
   // the chad trigger on its own. Both are DoD-completeness flags, not security sinks.
-  // Chad fires for SECURITY-relevant tags (security/credential/destructive/input-parsing/exec)
-  // or unknown content. Excluding both DoD flags here keeps the seat count consistent.
+  // Chad fires for SECURITY-relevant tags (security/credential/destructive/
+  // terminal-exec-exposure/input-parsing/exec) or unknown content.
+  // `terminal-exec-exposure` (card bb2498e5) IS a security sink (HIGH) and is NOT
+  // excluded here -- it always triggers chad.
   const DOD_ONLY_TAGS = new Set<string>(['detector-dod', 'detector-fp-bypass-missing'])
   const chadTags = risk.tags.filter((t) => !DOD_ONLY_TAGS.has(t))
   const base: Reviewer[] = (chadTags.length > 0 || risk.unknown) ? [qa, 'dave', 'chad'] : [qa, 'dave']
