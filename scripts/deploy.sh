@@ -525,28 +525,15 @@ echo "  Polling channel-monitor poller presence every 20s for 110s ..."
 pipe_ok=0
 for i in 1 2 3 4 5 6; do
   sleep 20
-  presence=$(python3 - <<PY 2>/dev/null
-import urllib.request, json
-token = open("$TOKEN_FILE").read().strip()
-req = urllib.request.Request(
-    "http://localhost:3420/api/agents/health",
-    headers={"Authorization": f"Bearer {token}"}
-)
-try:
-    with urllib.request.urlopen(req, timeout=5) as r:
-        data = json.loads(r.read().decode())
-        agents = data if isinstance(data, list) else data.get("agents", [])
-        orch = next((a for a in agents if a.get("agent_id") == "$MAIN_AGENT_ID"), None)
-        if orch:
-            print(str(orch.get("channel_healthy", "?")).lower())
-        else:
-            print("$MAIN_AGENT_ID-not-found")
-except Exception as e:
-    print(f"err: {e}")
-PY
-)
+  # Probe the orchestrator's channel-monitor health via the extracted helper.
+  # The helper matches the record on `name` and derives the presence string
+  # from channel.{intentionallyEnabled,hasToken} -- the live AgentHealth shape
+  # (src/web/agent-health.ts). The old inline heredoc keyed on the dead
+  # `agent_id`/`channel_healthy` fields, so it always fell through to the
+  # not-found sentinel and raised a false WARN even on a healthy pipe.
+  presence=$(TOKEN_FILE="$TOKEN_FILE" python3 "$REPO/scripts/deploy-channel-probe.py" "$MAIN_AGENT_ID" 2>/dev/null)
   elapsed=$((i * 20))
-  echo "  ${elapsed}s: channel_healthy=${presence}"
+  echo "  ${elapsed}s: channel_ok=${presence}"
   if [ "$presence" = "true" ] || [ "$presence" = "false" ]; then
     pipe_ok=1
     pass "channel-monitor poller responsive at ${elapsed}s (healthy=${presence})"
