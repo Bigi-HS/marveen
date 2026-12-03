@@ -79,6 +79,9 @@ function mergeActivity(
   // with a lower value is a rolling-window / sparse-slice artifact, not a real decrease.
   // Keep the max so a sparse late push (e.g. 5 kcal) cannot clobber a prior full-day value
   // (1011) -- the same no-clobber-down invariant the ledger gives distanceM (GAP-L1).
+  // AUDIT card 351c80a7 (activeKcal silent-overwrite): this max() is the fix for the live
+  // incident where a lower rolling-window push silently overwrote a full-day value; do not
+  // regress it to a plain overwrite. Pinned by the "card 351c80a7" regression test.
   if (isPresent(next.activeKcal)) {
     merged.activeKcal = isPresent(prev?.activeKcal)
       ? Math.max(prev!.activeKcal as number, next.activeKcal as number)
