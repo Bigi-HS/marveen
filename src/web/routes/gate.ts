@@ -25,6 +25,7 @@ import {
   isPositiveInt,
   isGateCiRequired,
   resolveCiStatus,
+  getDesignSeat,
   runGateCheck,
   computeDriftNotifications,
   isSuspiciousShaPrefixCollision,
@@ -130,9 +131,18 @@ export async function tryHandleGate(ctx: RouteContext): Promise<boolean> {
     // its OWN approval. Admin/operator tokens may relay any reviewer (e.g. NoA
     // filling Dave-seat on author-deferral PRs). Absent identity (unit tests
     // using the route directly without auth middleware) is treated as admin.
+    //
+    // Design-seat binding (card b77c9a31): the `design` required seat is a literal
+    // seat TOKEN, not an agent-id -- no per-agent token has agentId==='design', so
+    // under the plain reviewer==token rule it was UNFILLABLE and every ui_touched
+    // PR dead-ended. The LIVE owner of the design seat (getDesignSeat(), thor by
+    // default) may record the design approval with their OWN token. This does NOT
+    // weaken MG-SEC4: the binding still requires identity==owner for the design
+    // seat, so a NON-owner token (e.g. dave) still cannot fill/spoof it.
     const { identity } = ctx
     if (identity && identity.source !== 'operator' && !hasScope(identity.scopes, ADMIN_SCOPE)) {
-      if (identity.agentId !== reviewer) {
+      const ownsDesignSeat = reviewer === 'design' && identity.agentId === getDesignSeat()
+      if (identity.agentId !== reviewer && !ownsDesignSeat) {
         logger.warn(
           { tokenAgent: identity.agentId, reviewer },
           'Gate reviewer binding: token/reviewer mismatch rejected (MG-SEC4)',
