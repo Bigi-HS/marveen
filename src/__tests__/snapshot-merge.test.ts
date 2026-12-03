@@ -228,6 +228,18 @@ describe('mergeDailySnapshot: distance slice-ledger', () => {
     expect(merged.activity?.activeKcal).toBe(1011) // preserved
   })
 
+  // Card 351c80a7 (activeKcal silent-overwrite audit): the concrete live incident, pinned.
+  // A full-day snapshot already held activeKcal=1011; a later SPARSE rolling-window push then
+  // carried a LOWER activeKcal=5 and silently clobbered the day down to 5. This regression
+  // guard isolates the calorie axis (no distance/steps noise) so the monotone-max in
+  // mergeActivity can never silently regress back to a plain overwrite.
+  it('card 351c80a7: a lower sparse activeKcal push must NOT clobber a prior full-day value (silent-overwrite regression)', () => {
+    const existing = snap({ activity: { activeKcal: 1011 } }) // prior full-day value
+    const incoming = snap({ activity: { activeKcal: 5 } }) // later sparse rolling-window push
+    const merged = mergeDailySnapshot(existing, incoming)
+    expect(merged.activity?.activeKcal).toBe(1011) // monotone-max holds; 5 did NOT overwrite 1011
+  })
+
   // GAP-L2 (FIXED): steps is a cumulative daily counter; a partial rolling-window push
   // (steps=60, yesterday's leftover) must not clobber a prior full-day total (15790).
   // Keep the max -- the same interim monotone guard as activeKcal.
