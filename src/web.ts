@@ -62,6 +62,7 @@ import { tryHandleKanbanQuery } from './web/routes/kanban-query.js'
 import { tryHandlePipelineRealityGate } from './web/routes/pipeline-reality-gate.js'
 import { tryHandleTodos } from './web/routes/todos.js'
 import { tryHandleSchedules } from './web/routes/schedules.js'
+import { tryHandleLifeRpg } from './web/routes/life-rpg.js'
 import { tryHandleConnectors } from './web/routes/connectors.js'
 import { tryHandleAgentsSkills } from './web/routes/agents-skills.js'
 import { tryHandleSkills } from './web/routes/skills.js'
@@ -376,6 +377,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandlePipelineRealityGate(routeCtx)) return
       if (await tryHandleTodos(routeCtx)) return
       if (await tryHandleSchedules(routeCtx)) return
+      if (await tryHandleLifeRpg(routeCtx)) return
       if (await tryHandleConnectors(routeCtx)) return
       if (await tryHandleAgentsSkills(routeCtx)) return
       if (await tryHandleSkills(routeCtx)) return
