@@ -265,6 +265,79 @@ describe('reviewer identity binding (MG-SEC4 BLOCK, card db9bc192)', () => {
   })
 })
 
+// Design-seat binding over HTTP (card b77c9a31). The `design` required seat is a
+// literal seat TOKEN; the live agent that may FILL it is getDesignSeat() (thor by
+// default, the agent-config owner). Before this fix the seat was unfillable: no
+// per-agent token has agentId==='design', so MG-SEC4 rejected every attempt to
+// record reviewer='design' -> every ui_touched PR dead-ended at missing:['design'].
+// The fix lets the design-seat OWNER's token record the design approval, under the
+// SAME MG-SEC4 binding (a non-owner token still cannot fill it -- no seat-spoof).
+describe('POST /api/gate/approve -- design-seat binding (MG-SEC4, card b77c9a31)', () => {
+  const PR = 820
+  const approve = (reviewer: string, identity?: AgentIdentity) =>
+    call('POST', '/api/gate/approve', { pr_number: PR, head_sha: SHA_A, reviewer, verdict: 'approved' }, identity)
+
+  // No fleet-author for PR 820 (so MG-SEC5 never blocks an unrelated seat here);
+  // stub the author fetcher to null to avoid a live GitHub call (fail-closed 403).
+  beforeEach(() => __setGateAuthorFetcher(async () => null))
+  afterEach(() => __resetGateAuthorFetcher())
+
+  // Fixture 2 (owner fills the seat): the design owner (thor), token-bound, records
+  // reviewer='design' -> 201. A ui_touched PR then PASSES once thor fills the thor,
+  // dave and design seats (operator relay fills dave for the fixture).
+  it('design owner (thor) token may record reviewer=design -> 201', async () => {
+    const r = await approve('design', thorId)
+    expect(r.status).toBe(201)
+  })
+
+  it('a ui_touched PR PASSES once the design owner fills the design seat', async () => {
+    stubPr({ files: ['src/web/public/app.css'] }) // UI-surface -> design seat required
+    expect((await approve('thor', thorId)).status).toBe(201)
+    expect((await approve('dave', daveId)).status).toBe(201)
+    expect((await approve('design', thorId)).status).toBe(201) // owner fills design seat
+    const chk = await call('GET', '/api/gate/check?pr=' + PR)
+    expect(chk.body.required).toContain('design')
+    expect(chk.body.ui_touched).toBe(true)
+    expect(chk.body.approved).toContain('design')
+    expect(chk.body.missing).toEqual([])
+    expect(chk.body.pass).toBe(true)
+  })
+
+  // Fixture 3 (MG-SEC4 preserved): a NON-owner token (dave) may NOT fill the design
+  // seat -- no seat-spoof. The design requirement cannot be forged by any token
+  // that does not own the design seat.
+  it('a non-owner token (dave) may NOT record reviewer=design -> 403 (MG-SEC4)', async () => {
+    const r = await approve('design', daveId)
+    expect(r.status).toBe(403)
+    expect(r.body.error).toMatch(/dave.*design|token identity/)
+  })
+
+  it('a non-owner token (chad) may NOT record reviewer=design -> 403 (MG-SEC4)', async () => {
+    expect((await approve('design', chadId)).status).toBe(403)
+  })
+
+  // Fixture 4 (fillable, not a dead-end, but genuinely required): a ui_touched PR
+  // with thor+dave only STAYS missing the design seat -- it is still required. The
+  // seat is no longer unfillable (the owner CAN fill it per fixture 2), but absent
+  // that approval the gate correctly blocks.
+  it('a ui_touched PR with NO design approval stays missing the design seat', async () => {
+    stubPr({ files: ['src/web/public/app.css'] })
+    expect((await approve('thor', thorId)).status).toBe(201)
+    expect((await approve('dave', daveId)).status).toBe(201)
+    const chk = await call('GET', '/api/gate/check?pr=' + PR)
+    expect(chk.body.required).toContain('design')
+    expect(chk.body.ui_touched).toBe(true)
+    expect(chk.body.missing).toEqual(['design'])
+    expect(chk.body.pass).toBe(false)
+  })
+
+  // The owner mapping does not weaken admin relay: an operator token may still
+  // relay the design seat (author-deferral parity with the other seats).
+  it('operator/admin token may relay the design seat', async () => {
+    expect((await approve('design', operatorId)).status).toBe(201)
+  })
+})
+
 describe('POST /api/gate/approve -- MG-SEC5: self-approval block', () => {
   const PR = 250
 
