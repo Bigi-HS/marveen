@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from classify import classify, _fail_safe, is_frozen, parse_keep_list, _read_freeze_state
+from classify import classify, _fail_safe, is_frozen, parse_keep_list, _read_freeze_state, _canon
 
 NOW = 1_700_000_000.0
 H = 3600.0
@@ -325,6 +325,26 @@ def main():
         with open(lpath, "w") as fh:
             fh.write("{not json")
         ok &= check("corrupt ledger -> {} (fail-safe)", load_nudge_ledger(lpath) == {})
+
+    # --- identity-migration canonicalization (card d8271cf5) -----------------
+    # The live bug: cards owned by the canonical id 'noa' never matched the
+    # autopilot agent 'marveen' (raw string compare) -> mine=0 forever -> a false
+    # TICK_DRIVE every heartbeat and the orchestrator could never drive its own
+    # lane. Canonicalizing both sides must make them one agent, both directions.
+    r = classify([card("cd1", assignee="noa", age_h=1)], "marveen", NOW)
+    ok &= check("noa-owned card is MINE for marveen", r["counts"]["mine"] == 1 and not r["idle_ok"])
+    r = classify([card("cd2", assignee="marveen", age_h=1)], "noa", NOW)
+    ok &= check("marveen-owned card is MINE for noa", r["counts"]["mine"] == 1 and not r["idle_ok"])
+    # NEGATIVE / over-claim guard: a genuine peer (dave) is NOT swept up by the
+    # alias. For agent 'noa' a dave-owned stale card is a peer nudgeable, NOT mine.
+    r = classify([card("cd3", assignee="dave", age_h=100)], "noa", NOW)
+    ok &= check("dave card NOT mine for noa (no over-claim)",
+                r["counts"]["mine"] == 0 and r["counts"]["nudgeable"] == 1)
+    # _canon maps legacy->canonical, passes peers/canonical through verbatim.
+    ok &= check("_canon marveen -> noa", _canon("marveen") == "noa")
+    ok &= check("_canon MARVEEN (case/ws) -> noa", _canon("  MARVEEN ") == "noa")
+    ok &= check("_canon noa -> noa (idempotent)", _canon("noa") == "noa")
+    ok &= check("_canon dave -> dave (peer verbatim)", _canon("dave") == "dave")
 
     print("\n" + ("ALL PASS" if ok else "SOME FAILED"))
     return 0 if ok else 1

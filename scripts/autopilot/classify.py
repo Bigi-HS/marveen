@@ -47,6 +47,29 @@ OPEN = {"planned", "in_progress", "waiting"}
 DRIVABLE = {"planned", "in_progress"}
 ORCHESTRATOR = "marveen"  # only the orchestrator tracks delegated/unassigned cards as nudgeable
 
+# --- Legacy main-agent id aliasing (marveen -> noa, card d8271cf5) -----------
+# Mirror of src/config.ts resolveCanonicalAgentId. The marveen->noa identity
+# migration (2026-11-28) left the DB/TS world canonicalizing to 'noa' while the
+# Python autopilot still compared raw ids. Result: cards owned by 'noa' never
+# matched agent 'marveen' -> mine=0 forever -> a false TICK_DRIVE every heartbeat
+# and the orchestrator could never autonomously drive its OWN lane. Canonicalize
+# both sides of every ownership comparison so the two names are one agent. This
+# does NOT register a DB id or flip DEFAULT_AGENT (still Boss-gated in d8271cf5);
+# it only makes the autopilot ownership matcher identity-migration aware.
+MAIN_AGENT_ID = (os.environ.get("MAIN_AGENT_ID") or "noa").strip().lower()
+LEGACY_MAIN_AGENT_IDS = frozenset(
+    s.strip().lower()
+    for s in (os.environ.get("LEGACY_MAIN_AGENT_IDS") or "marveen").split(",")
+    if s.strip() and s.strip().lower() != MAIN_AGENT_ID
+)
+
+
+def _canon(agent_id: str) -> str:
+    """Map a legacy main-agent id (e.g. 'marveen') to MAIN_AGENT_ID ('noa'),
+    case/whitespace-insensitive; any other id is returned verbatim so peers
+    (dave, thor, ...) and already-canonical ids are untouched."""
+    return MAIN_AGENT_ID if (agent_id or "").strip().lower() in LEGACY_MAIN_AGENT_IDS else agent_id
+
 # --- Planning-freeze awareness (card f4921a38, NoA option A) -----------------
 # During a planning freeze the fleet is deliberately dormant except infra, the
 # channel session, and keep-list agents. A non-keep agent must then go idle_ok
@@ -268,10 +291,14 @@ def classify(cards, agent: str, now: float, orchestrator: str = ORCHESTRATOR,
             "surface": [],
         }
     mine, nudgeable, parked, surface = [], [], [], []
+    # Canonicalize once so legacy/canonical main-agent ids (marveen/noa) compare
+    # equal across all ownership checks below (card d8271cf5).
+    agent_c = _canon(agent)
+    orch_c = _canon(orchestrator)
     for c in cards:
         if c.get("status") not in OPEN:
             continue
-        owner = c.get("assignee") or c.get("owner") or ""
+        owner = _canon(c.get("assignee") or c.get("owner") or "")
         age_h = _age_hours(c, now)
 
         if parked_until_active(c, now):
@@ -283,7 +310,7 @@ def classify(cards, agent: str, now: float, orchestrator: str = ORCHESTRATOR,
             # time-commitment until `now` passes parked_until, at which point the
             # card falls through to normal classification for re-triage. Scoped to
             # owner/orchestrator like the other buckets so a non-owner ignores it.
-            if owner != agent and agent != orchestrator:
+            if owner != agent_c and agent_c != orch_c:
                 continue
             parked.append(_row(c, age_h, "parked-until"))
             continue
@@ -294,9 +321,9 @@ def classify(cards, agent: str, now: float, orchestrator: str = ORCHESTRATOR,
             # flag does not expire into actionable. Only the orchestrator re-surfaces it,
             # and only once it has waited past WINDOW_BOSS_WAITING_H, as an aging-flag for
             # the morning brief. A non-orchestrator still ignores cards it does not own.
-            if owner != agent and agent != orchestrator:
+            if owner != agent_c and agent_c != orch_c:
                 continue
-            if agent == orchestrator and age_h >= WINDOW_BOSS_WAITING_H:
+            if agent_c == orch_c and age_h >= WINDOW_BOSS_WAITING_H:
                 # Card f8a97803 (part 3): a stale boss_waiting card waits on the BOSS,
                 # not on an owner-nudge. It belongs on the morning-brief surface-to-Boss
                 # channel, NOT the 15-min owner-poke list -- so it goes to `surface`,
@@ -311,7 +338,7 @@ def classify(cards, agent: str, now: float, orchestrator: str = ORCHESTRATOR,
         marker, window = _marker(text)
         fresh_marker = marker is not None and age_h < window
 
-        if owner == agent:
+        if owner == agent_c:
             if fresh_marker:
                 parked.append(_row(c, age_h, "marker:" + marker))
             elif c.get("status") not in DRIVABLE:
@@ -324,9 +351,9 @@ def classify(cards, agent: str, now: float, orchestrator: str = ORCHESTRATOR,
                 parked.append(_row(c, age_h, "waiting-unclosable"))
             else:
                 mine.append(_row(c, age_h, "mine"))
-        elif owner and owner != agent:
+        elif owner and owner != agent_c:
             # Owned by a peer. Only the orchestrator tracks these.
-            if agent != orchestrator:
+            if agent_c != orch_c:
                 continue
             if fresh_marker:
                 parked.append(_row(c, age_h, "marker:" + marker))
@@ -340,7 +367,7 @@ def classify(cards, agent: str, now: float, orchestrator: str = ORCHESTRATOR,
                 nudgeable.append(_row(c, age_h, "delegated-stale"))
         else:
             # Unassigned. Only the orchestrator adopts/nudges these.
-            if agent != orchestrator:
+            if agent_c != orch_c:
                 continue
             if fresh_marker:
                 parked.append(_row(c, age_h, "marker:" + marker))
