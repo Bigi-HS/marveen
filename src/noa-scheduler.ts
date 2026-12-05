@@ -18,6 +18,7 @@ import { MAIN_CHANNELS_SESSION } from './web/main-agent.js'
 import { toPendingRetryView, shouldRetryNow } from './pending-retries.js'
 import { sendPendingRetryAlert } from './web/pending-retry-alert.js'
 import { sweepStuckTasks } from './web/stuck-task-sentinel.js'
+import { sweepSilentlyStalledTasks } from './web/paused-stale-active-sentinel.js'
 import {
   IMMEDIATE_MISS_ALERT_THRESHOLD,
   IMMEDIATE_BUSY_ALERT_THRESHOLD,
@@ -983,6 +984,20 @@ export function runSweepTick(catchUpMs: number, db = getNoaDb(), nowMsOverride?:
     sweepStuckTasks(nowS, db)
   } catch (err) {
     logger.warn({ err }, 'scheduler: stuck-task sentinel failed, sweep continues')
+  }
+
+  // Step 3b: paused/stale-active sentinel (card d24e5452). The stuck sentinel
+  // above only watches ACTIVE tasks whose next_run drifted; it is blind to a
+  // forgotten status='paused' recurring task (whose next_run is frozen on
+  // purpose, so it is explicitly ignored there) and to an active task whose
+  // last_run has fallen far behind its cadence while next_run still looks
+  // healthy. This sentinel watches those two silent-stall outcomes. Same
+  // wrap-and-continue discipline: a monitor must never abort the sweep it
+  // watches.
+  try {
+    sweepSilentlyStalledTasks(nowS, db)
+  } catch (err) {
+    logger.warn({ err }, 'scheduler: paused/stale-active sentinel failed, sweep continues')
   }
 }
 
