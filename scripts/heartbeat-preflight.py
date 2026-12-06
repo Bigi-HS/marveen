@@ -79,6 +79,37 @@ def tick_reason(tick_out: str, nudge_hi: int) -> list:
     return []
 
 
+def count_delegated_nudge_hi(kb_out: str, me: str = "marveen") -> int:
+    """Pure helper: count DELEGATED high/urgent cards in the NUDGEABLE section only.
+
+    Parses heartbeat-kanban-push.py stdout. The push emits several "-- <HEADER> --"
+    section separators (NUDGEABLE, COOLED, PARKED, ...). Only rows under the
+    NUDGEABLE header are nudgeable this cycle; COOLED (nudged <24h ago, card
+    772c8737/#1165) and PARKED rows must be skipped.
+
+    BUGFIX (card 83700d61): the previous inline parser reset the in-section flag
+    ONLY on the PARKED header, so COOLED rows -- which sit BETWEEN NUDGEABLE and
+    PARKED -- were still counted, producing a phantom NUDGE_STALE:n -> VERDICT=ACT
+    false-wake every cycle, fleet-wide. Fix: any non-NUDGEABLE "-- ... --" header
+    ends the nudgeable section, covering COOLED, PARKED, and any future section.
+    """
+    nudge_hi = 0
+    in_nudge = False
+    for ln in kb_out.splitlines():
+        if "--" in ln and ln.strip().startswith("--"):
+            # section separator; only the NUDGEABLE one opens the counted window
+            in_nudge = "NUDGEABLE" in ln
+            continue
+        if in_nudge:
+            # row shape: "   39.2d waiting     high    13373343 marveen   ..."
+            m = re.match(r"\s*([\d.]+)d\s+\S+\s+(\w+)\s+\S+\s+(\w+)", ln)
+            if m:
+                prio, owner = m.group(2), m.group(3)
+                if prio in NUDGE_MIN_PRIORITY and owner != me:
+                    nudge_hi += 1
+    return nudge_hi
+
+
 def run(cmd, timeout=60):
     """Run a sub-step; return (exit_code, stdout+stderr). Never raises."""
     try:
@@ -168,22 +199,7 @@ def main():
     #    normal/low long-stale delegated cards are NOT auto-nudged (false-nudge
     #    history, 5x). The LLM may still nudge from the NUDGEABLE block on ACT.
     kb_code, kb_out = run([sys.executable, "scripts/heartbeat-kanban-push.py"], timeout=90)
-    nudge_hi = 0
-    in_nudge = False
-    for ln in kb_out.splitlines():
-        if "NUDGEABLE" in ln and "--" in ln:
-            in_nudge = True
-            continue
-        if "PARKED" in ln and "--" in ln:
-            in_nudge = False
-            continue
-        if in_nudge:
-            # row shape: "   39.2d waiting     high    13373343 marveen   ..."
-            m = re.match(r"\s*([\d.]+)d\s+\S+\s+(\w+)\s+\S+\s+(\w+)", ln)
-            if m:
-                prio, owner = m.group(2), m.group(3)
-                if prio in NUDGE_MIN_PRIORITY and owner != "marveen":
-                    nudge_hi += 1
+    nudge_hi = count_delegated_nudge_hi(kb_out)
     kb_summary = ""
     for ln in kb_out.splitlines():
         if "STALE" in ln and "parked" in ln:
