@@ -248,6 +248,14 @@ describe('reviewer identity binding (MG-SEC4 BLOCK, card db9bc192)', () => {
     expect((await approve('chad', daveId)).status).toBe(403)
   })
 
+  it('non-design per-agent token cannot spoof the design seat (403)', async () => {
+    // A dave-token claiming reviewer='design' must be rejected: the C-BIND is
+    // generic, so the design seat is bound to the token identity like any other.
+    const r = await approve('design', daveId)  // dave-token claiming to be design
+    expect(r.status).toBe(403)
+    expect(r.body.error).toMatch(/dave.*design|token identity/)
+  })
+
   it('operator/admin token can relay any reviewer (NoA author-deferral relay)', async () => {
     expect((await approve('thor', operatorId)).status).toBe(201)
     expect((await approve('dave', operatorId)).status).toBe(201)
