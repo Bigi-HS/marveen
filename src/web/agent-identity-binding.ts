@@ -188,10 +188,13 @@ export function decideMessageReadScope(
 }
 
 // Authorize a PUT /api/messages/:id status mutation against the message recipient.
+// Covers both the done/failed lifecycle (MG-SEC4) and the ack receipt (card
+// 6e4cb7b3 GAP C): an ack is a RECIPIENT receipt, so routing it through the same
+// recipient-ownership check keeps the sender (from_agent) from self-acking.
 //   flag OFF              -> legacy: always allowed (inert).
 //   admin/operator        -> allowed for any message.
 //   recipient === token id -> allowed (the to-agent may mark its own inbound
-//                             message done/failed).
+//                             message done/failed/ack).
 //   otherwise             -> 403.
 export function decideMessageMutation(
   identity: AgentIdentity,
