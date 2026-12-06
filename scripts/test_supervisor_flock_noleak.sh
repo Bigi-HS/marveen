@@ -84,7 +84,10 @@ else
 fi
 
 # 4. Regression: every nohup-backgrounded launch still closes fd 9 (no site lost it).
-missing="$(grep -nE 'nohup bash .*\.sh' "$SUPERVISOR" | grep -v '9>&-' || true)"
+# Fold backslash line-continuations first: a launch split across lines (the 9>&- on
+# the continuation line, e.g. ensure_keeper's setsid nohup) is one logical command,
+# so a line-by-line grep would false-positive on the first physical line.
+missing="$(sed ':a;/\\$/{N;s/\\\n/ /;ba}' "$SUPERVISOR" | grep -nE 'nohup bash .*\.sh' | grep -v '9>&-' || true)"
 [ -z "$missing" ] && ok "contract: all nohup launch sites still carry 9>&-" \
                   || bad "contract: a nohup launch site lost 9>&-:
 $missing"
