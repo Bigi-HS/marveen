@@ -102,8 +102,16 @@ def parse_keep_list(contents):
 
 def is_frozen(enabled, keep_ids, agent):
     """Pure freeze predicate. Mirrors freezeBlocksWith(): frozen iff the flag is
-    set AND the agent is not in the keep-list. disabled -> never frozen."""
-    return bool(enabled) and agent not in keep_ids
+    set AND the agent is not in the keep-list. disabled -> never frozen.
+
+    Agent id and each keep-list entry are canonicalized via _canon() before the
+    membership test, so a keep-list naming 'noa' still exempts a 'marveen' run
+    (and vice versa) -- same identity-split class as the ownership matcher
+    (#1184 follow-up, card a89b744f)."""
+    if not enabled:
+        return False
+    keep_canon = {_canon(k) for k in keep_ids}
+    return _canon(agent) not in keep_canon
 
 
 def _read_freeze_state(agent, flag_path=FREEZE_FLAG_PATH, keep_path=FREEZE_KEEP_PATH):
