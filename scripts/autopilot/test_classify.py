@@ -115,6 +115,15 @@ def main():
     ok &= check("is_frozen: enabled + in keep -> False", is_frozen(True, keep, "hibiki") is False)
     ok &= check("is_frozen: disabled -> False", is_frozen(False, keep, "dave") is False)
 
+    # 17b. is_frozen canonicalizes BOTH sides (card a89b744f, #1184 follow-up):
+    #      a keep-list naming one spelling of the main agent must exempt the other.
+    ok &= check("is_frozen: keep lists 'noa' -> 'marveen' run NOT frozen",
+                is_frozen(True, {"noa"}, "marveen") is False)
+    ok &= check("is_frozen: keep lists 'marveen' -> 'noa' run NOT frozen",
+                is_frozen(True, {"marveen"}, "noa") is False)
+    ok &= check("is_frozen: keep lists 'noa' -> peer 'dave' still frozen",
+                is_frozen(True, {"noa"}, "dave") is True)
+
     # 18. parse_keep_list mirrors the shell/server parser (comments + blanks dropped,
     #     first token taken, empty-after-filter -> DEFAULT_KEEP).
     ok &= check("parse_keep_list: ids parsed",
