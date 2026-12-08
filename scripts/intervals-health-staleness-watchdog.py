@@ -64,8 +64,16 @@ def _finalized(day: date) -> datetime:
 def _stale_fields(conn: sqlite3.Connection, today: date, now: datetime,
                   lookback_days: int = LOOKBACK_DAYS,
                   finalization_hours: int = FINALIZATION_HOURS) -> dict[str, list[str]]:
-    """Map field -> oldest-first list of ISO days where that field is STALE (NULL on
-    a day already past the finalization window). Empty dict == everything healthy."""
+    """Map field -> oldest-first list of ISO days where that field is STUCK-STALE.
+
+    A field is stuck-stale on a finalized day D only if it is NULL on D AND there is
+    NO populated value for that field on ANY finalized day AFTER D within the window.
+    Equivalently we flag ONLY the contiguous NULL tail of finalized days running up to
+    the most-recent finalized day (yesterday). If any newer finalized day has the
+    field populated, an older NULL is a benign isolated upstream gap (the user simply
+    did not wear/sync the tracker that day) and must NOT alert -- re-pulling cannot
+    fill a day the watch never recorded. Empty dict == everything healthy.
+    """
     cutoff = now - timedelta(hours=finalization_hours)
     start  = today - timedelta(days=lookback_days - 1)
     cols = ', '.join(TRACKED_FIELDS)
@@ -75,7 +83,8 @@ def _stale_fields(conn: sqlite3.Connection, today: date, now: datetime,
         "WHERE date >= ? AND date <= ? ORDER BY date ASC",
         (start.isoformat(), today.isoformat()),
     )
-    stale: dict[str, list[str]] = {}
+    # Collect only FINALIZED rows (past the finalization window), oldest-first.
+    finalized_rows: list[tuple[str, tuple]] = []
     for row in cur.fetchall():
         d = row[0]
         try:
@@ -84,9 +93,21 @@ def _stale_fields(conn: sqlite3.Connection, today: date, now: datetime,
             continue
         if _finalized(day) > cutoff:
             continue  # still inside the finalization window -> normal, not stale
-        for field, value in zip(TRACKED_FIELDS, row[1:]):
-            if value is None:
-                stale.setdefault(field, []).append(d)
+        finalized_rows.append((d, row[1:]))
+
+    stale: dict[str, list[str]] = {}
+    # Per field, walk finalized days NEWEST-first: flag NULLs only while we are still
+    # in the contiguous NULL tail. The first populated finalized day proves the sync
+    # recovered, so every OLDER NULL is a benign isolated gap -> stop flagging.
+    for fi, field in enumerate(TRACKED_FIELDS):
+        tail_days: list[str] = []
+        for d, values in reversed(finalized_rows):
+            if values[fi] is None:
+                tail_days.append(d)
+            else:
+                break  # populated finalized day -> older NULLs are benign gaps
+        if tail_days:
+            stale[field] = list(reversed(tail_days))  # oldest-first, as before
     return stale
 
 
