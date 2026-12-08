@@ -540,6 +540,40 @@ export interface ApprovalRow {
   recorded_at: number
 }
 
+// Proxy-record warning (card bb86cfa5): detects suspiciously fast batch-recording
+// on the current SHA. When all approved seats are recorded within a short window
+// (default 30s), the pattern suggests a single actor batch-recorded multiple
+// reviewer seats rather than independent reviewers approving at their own pace.
+//
+// Advisory only -- does NOT affect `pass`. Under C-BIND (card db9bc192) this will
+// become a BLOCK when the per-agent token reveals recorded_by != reviewer directly.
+export interface ProxyRecordWarning {
+  detected: boolean
+  spread_seconds: number  // recorded_at max - min across approved seats
+  seat_count: number      // number of approved seats on this sha
+}
+
+// Detects the proxy-record pattern. At least 2 approved seats are required --
+// a single-seat gate cannot exhibit batch-proxy behaviour by definition.
+// Only `approved` verdicts are examined: a blocked seat does not constitute a
+// proxy-recorded passing approval.
+export function detectProxyRecordPattern(
+  approvals: ApprovalRow[],
+  windowSeconds = 30,
+): ProxyRecordWarning {
+  const approved = approvals.filter(a => a.verdict === 'approved')
+  if (approved.length < 2) {
+    return { detected: false, spread_seconds: 0, seat_count: approved.length }
+  }
+  const times = approved.map(a => a.recorded_at)
+  const spread = Math.max(...times) - Math.min(...times)
+  return {
+    detected: spread < windowSeconds,
+    spread_seconds: spread,
+    seat_count: approved.length,
+  }
+}
+
 export interface GateEvaluation {
   approved: string[] // distinct reviewers with an approved verdict and NO block
   blocked: string[] // distinct reviewers with any blocked verdict on this sha
@@ -715,6 +749,10 @@ export interface GateCheckResult {
   // the UI-surface allowlist OR the ux-review label is present. The design seat
   // is in `required` iff ui_touched is true.
   ui_touched: boolean
+  // Proxy-record warning (card bb86cfa5). Advisory -- does NOT affect pass.
+  // Fires when 2+ approved seats on the current sha were recorded within a short
+  // window, indicating possible batch proxy-recording rather than independent review.
+  proxy_record_warning: ProxyRecordWarning
 }
 
 // MG-AC3 / MG-AC6 -- the gate check. Always evaluates against the CURRENT
@@ -738,7 +776,9 @@ export async function runGateCheck(pr: number, deps: GateCheckDeps): Promise<Gat
   const author = deps.readAuthor ? deps.readAuthor(pr) : null
   const recusal = applyAuthorRecusal(requiredSeatsForRisk(risk, uiTouched, hasUxReviewLabel), author)
   const required = recusal.required
-  const evaluation = evaluateApprovals(deps.readApprovals(pr, headSha), required)
+  const rawApprovals = deps.readApprovals(pr, headSha)
+  const evaluation = evaluateApprovals(rawApprovals, required)
+  const proxyWarning = detectProxyRecordPattern(rawApprovals)
   const overrideActive = deps.hasActiveOverride(pr, headSha)
 
   // Independent Buster-CI (card 0c166e48). ci_status is bound to the live head
@@ -769,5 +809,6 @@ export async function runGateCheck(pr: number, deps: GateCheckDeps): Promise<Gat
     risk_level: risk.level,
     risk_unknown: risk.unknown,
     ui_touched: uiTouched || hasUxReviewLabel,
+    proxy_record_warning: proxyWarning,
   }
 }
