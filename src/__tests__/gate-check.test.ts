@@ -11,6 +11,7 @@ import {
   getQaSeat,
   applyAuthorRecusal,
   evaluateApprovals,
+  detectProxyRecordPattern,
   runGateCheck,
   type ApprovalRow,
   type GateCheckDeps,
@@ -364,6 +365,107 @@ describe('evaluateApprovals (MG-AC3, MG-SEC3, MG-SEC6)', () => {
       [approval('thor', 'approved'), approval('dave', 'approved'), approval('chad', 'approved')],
       ['thor', 'dave'],
     )
+    expect(r.pass).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// detectProxyRecordPattern (card bb86cfa5)
+// ---------------------------------------------------------------------------
+describe('detectProxyRecordPattern (card bb86cfa5)', () => {
+  // A: batch proxy -- 2 seats recorded within 1 second (automated batch)
+  it('detects when 2 approved seats are recorded within the window (batch proxy)', () => {
+    const r = detectProxyRecordPattern([
+      approval('thor', 'approved', 1000),
+      approval('dave', 'approved', 1001),
+    ])
+    expect(r.detected).toBe(true)
+    expect(r.spread_seconds).toBe(1)
+    expect(r.seat_count).toBe(2)
+  })
+
+  // B: FP-bypass -- 2 seats spread more than 1 hour apart (genuine independent reviews)
+  it('NOT detected when approved seats are spread > windowSeconds apart', () => {
+    const r = detectProxyRecordPattern([
+      approval('thor', 'approved', 1000),
+      approval('dave', 'approved', 1000 + 3600), // 1 hour later
+    ])
+    expect(r.detected).toBe(false)
+    expect(r.spread_seconds).toBe(3600)
+    expect(r.seat_count).toBe(2)
+  })
+
+  // C: single seat -- cannot be proxy-batch by definition
+  it('NOT detected with only 1 approved seat', () => {
+    const r = detectProxyRecordPattern([approval('thor', 'approved', 1000)])
+    expect(r.detected).toBe(false)
+    expect(r.seat_count).toBe(1)
+  })
+
+  // D: no seats
+  it('NOT detected with empty approvals', () => {
+    const r = detectProxyRecordPattern([])
+    expect(r.detected).toBe(false)
+    expect(r.seat_count).toBe(0)
+  })
+
+  // E: blocked seat not counted -- only approved seats evaluated
+  it('blocked seats are excluded: 1 approved + 1 blocked = seat_count 1 = not detected', () => {
+    const r = detectProxyRecordPattern([
+      approval('thor', 'approved', 1000),
+      approval('dave', 'blocked', 1001),
+    ])
+    expect(r.detected).toBe(false)
+    expect(r.seat_count).toBe(1)
+  })
+
+  // F: 3 seats all within window -- detected
+  it('3 approved seats all within window → detected', () => {
+    const r = detectProxyRecordPattern([
+      approval('thor', 'approved', 1000),
+      approval('dave', 'approved', 1005),
+      approval('chad', 'approved', 1008),
+    ])
+    expect(r.detected).toBe(true)
+    expect(r.spread_seconds).toBe(8)
+    expect(r.seat_count).toBe(3)
+  })
+
+  // G: custom window -- respects override
+  it('respects a custom windowSeconds override', () => {
+    const r = detectProxyRecordPattern(
+      [approval('thor', 'approved', 1000), approval('dave', 'approved', 1045)],
+      60,
+    )
+    expect(r.detected).toBe(true) // 45s < 60s window
+    const r2 = detectProxyRecordPattern(
+      [approval('thor', 'approved', 1000), approval('dave', 'approved', 1045)],
+      30,
+    )
+    expect(r2.detected).toBe(false) // 45s >= 30s window
+  })
+})
+
+// runGateCheck: proxy_record_warning is advisory (card bb86cfa5)
+describe('runGateCheck proxy_record_warning advisory (card bb86cfa5)', () => {
+  // Warning fires but pass is unaffected -- the advisory field must not block.
+  it('proxy_record_warning.detected does NOT affect pass', async () => {
+    // Both seats recorded within 1 second (batch pattern) -- but gate still passes.
+    const r = await runGateCheck(207, deps({
+      files: ['src/db.ts'],
+      approvals: [approval('thor', 'approved', 1000), approval('dave', 'approved', 1001)],
+    }))
+    expect(r.proxy_record_warning.detected).toBe(true)
+    expect(r.pass).toBe(true) // advisory only, does not block
+  })
+
+  // No warning when seats are spread apart.
+  it('proxy_record_warning not detected when seats spread > window', async () => {
+    const r = await runGateCheck(207, deps({
+      files: ['src/db.ts'],
+      approvals: [approval('thor', 'approved', 1000), approval('dave', 'approved', 4600)],
+    }))
+    expect(r.proxy_record_warning.detected).toBe(false)
     expect(r.pass).toBe(true)
   })
 })
