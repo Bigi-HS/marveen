@@ -1,15 +1,20 @@
 #!/bin/bash
-# Regression guard for card e1041db2: gauge must be on the hardcoded always-on
-# ensure_agent_watchdogs list so its watchdog survives a WSL reboot + a
-# fleet-supervisor restart (not only the 30-min heartbeat scheduled task).
-# Same class as the gelim+gourmet CHANNELLESS fix (b73f402). Ref incident
-# card d913faf1 (gauge-down 2026-11-28).
+# Regression guard for card 47395edd: gauge was RETIRED 2026-11-27 (config moved
+# to agents/_retired-20261127/gauge/; live agents/gauge/agent-config.json GONE).
+# It must NOT be on the hardcoded always-on ensure_agent_watchdogs list -- doing so
+# spawns agent-watchdog.sh gauge against a missing config, which defaults to
+# sonnet-5-5, launches an identity-less agent-gauge, and crash-loops every ~10min.
+#
+# This REVERSES the prior card e1041db2 assertion (which re-added gauge based on a
+# mis-diagnosed "gauge-down 11-28" that was in fact the retirement). If Gauge is
+# ever revived (card c3b73d8f), restore agents/gauge/agent-config.json FIRST, then
+# re-add gauge here AND flip this guard back.
 #
 # We source the REAL supervisor (--dry-run returns without running the daemon),
 # point its globals at a sandbox, mock pgrep (nothing running) + log (capture),
 # and drive the REAL ensure_agent_watchdogs in DRY_RUN mode -- which logs a
 # "DRY-RUN would: start agent-watchdog.sh <n>" line per id it would start. We
-# assert gauge is among them (and the pre-existing radar/inkwell still are).
+# assert gauge is NOT among them (and the pre-existing radar/inkwell still are).
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0; FAIL=0
@@ -40,8 +45,8 @@ ensure_agent_watchdogs
 CAP="$(tr '\n' '|' < "$RF")"
 
 case "$CAP" in
-  *"DRY-RUN would: start agent-watchdog.sh gauge"*) ok "gauge is on the always-on ensure_agent_watchdogs list" ;;
-  *) bad "gauge NOT started by ensure_agent_watchdogs (got: '$CAP')" ;;
+  *"DRY-RUN would: start agent-watchdog.sh gauge"*) bad "gauge IS watched by ensure_agent_watchdogs -- retired 11-27, must not be (got: '$CAP')" ;;
+  *) ok "gauge NOT on the always-on ensure_agent_watchdogs list (retired 11-27)" ;;
 esac
 # Guard against a drive-by that drops a pre-existing always-on id.
 case "$CAP" in

@@ -609,7 +609,7 @@ ensure_dave_watchdog() {
     log "dave-watchdog: started"
   fi
 }
-# Channel-less role agents (Gauge/Quill/Scout/Applegate): each is kept alive by the
+# Channel-less role agents (radar/inkwell): each is kept alive by the
 # generic scripts/agent-watchdog.sh <name> loop. Ensure one watchdog per agent,
 # mirroring ensure_dave_watchdog. These are permanent fleet members (2026-06-05),
 # so they must come back after a WSL reboot like Dave does.
@@ -617,7 +617,7 @@ ensure_dave_watchdog() {
 # they were given per-agent Telegram bots, so they need the channel-aware watchdog
 # (fresh launch + --channels + TELEGRAM_STATE_DIR), not the channel-less one.
 ensure_agent_watchdogs() {
-  for n in radar inkwell gauge; do
+  for n in radar inkwell; do
     # Sleep-mode owns eligible ids when the flag is set (mutual exclusion): skip
     # them here so they run under sleep-agent-watchdog.sh, not the always-on loop.
     # Flag absent => is-eligible short-circuits false => no-op (current behavior).
