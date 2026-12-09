@@ -444,6 +444,31 @@ describe('detectProxyRecordPattern (card bb86cfa5)', () => {
     )
     expect(r2.detected).toBe(false) // 45s >= 30s window
   })
+
+  // H: approve-then-block rescind (net-approved, card 5790f343) -- a reviewer who
+  // approves then blocks the SAME sha has a net block; they must NOT count as a
+  // seat, so a lone genuine approver cannot be inflated into a 2-seat batch proxy.
+  it('excludes a reviewer who approved then blocked the same sha (net-approved)', () => {
+    const r = detectProxyRecordPattern([
+      approval('thor', 'approved', 1000),
+      approval('dave', 'approved', 1001),
+      approval('dave', 'blocked', 1002), // dave rescinds -> net blocked
+    ])
+    expect(r.seat_count).toBe(1) // only thor is a net-approved seat
+    expect(r.detected).toBe(false) // single seat cannot be batch-proxy
+  })
+
+  // I: distinct-reviewer dedup (MG-SEC6) -- duplicate approved rows from one
+  // reviewer collapse to a single seat (latest approved time wins), so repeated
+  // self-records cannot manufacture a 2-seat window.
+  it('dedupes multiple approved rows from the same reviewer to one seat', () => {
+    const r = detectProxyRecordPattern([
+      approval('thor', 'approved', 1000),
+      approval('thor', 'approved', 1001),
+    ])
+    expect(r.seat_count).toBe(1)
+    expect(r.detected).toBe(false)
+  })
 })
 
 // runGateCheck: proxy_record_warning is advisory (card bb86cfa5)
