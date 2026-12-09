@@ -555,22 +555,35 @@ export interface ProxyRecordWarning {
 
 // Detects the proxy-record pattern. At least 2 approved seats are required --
 // a single-seat gate cannot exhibit batch-proxy behaviour by definition.
-// Only `approved` verdicts are examined: a blocked seat does not constitute a
-// proxy-recorded passing approval.
+//
+// Seats are counted NET-approved per DISTINCT reviewer with latest-wins, aligned
+// with evaluateApprovals (card 5790f343): a reviewer whose LATEST verdict on this
+// sha is a block -- including an approve-then-block rescind -- is not a passing
+// seat and must not inflate seat_count, and duplicate approved rows from one
+// reviewer collapse to a single seat (MG-SEC6). Rows arrive ordered recorded_at
+// ASC, so the last 'approved' row per reviewer is their effective approval time.
 export function detectProxyRecordPattern(
   approvals: ApprovalRow[],
   windowSeconds = 30,
 ): ProxyRecordWarning {
-  const approved = approvals.filter(a => a.verdict === 'approved')
-  if (approved.length < 2) {
-    return { detected: false, spread_seconds: 0, seat_count: approved.length }
+  const latestVerdict = new Map<string, string>()
+  const latestApprovedAt = new Map<string, number>()
+  for (const a of approvals) {
+    latestVerdict.set(a.reviewer, a.verdict)
+    if (a.verdict === 'approved') latestApprovedAt.set(a.reviewer, a.recorded_at)
   }
-  const times = approved.map(a => a.recorded_at)
+  const times: number[] = []
+  for (const [reviewer, verdict] of latestVerdict) {
+    if (verdict === 'approved') times.push(latestApprovedAt.get(reviewer)!)
+  }
+  if (times.length < 2) {
+    return { detected: false, spread_seconds: 0, seat_count: times.length }
+  }
   const spread = Math.max(...times) - Math.min(...times)
   return {
     detected: spread < windowSeconds,
     spread_seconds: spread,
-    seat_count: approved.length,
+    seat_count: times.length,
   }
 }
 
