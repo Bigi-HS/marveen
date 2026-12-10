@@ -24,15 +24,26 @@ Exit code mirrors the verdict: 0 = QUIET, 1 = ACT, 2 = preflight-internal
 error (treat as ACT / fall back to the legacy step-by-step prompt).
 """
 import datetime
+import json
 import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KEEPALIVE_LOG = "/tmp/keepalive-marveen.log"
 GAP_RECOVERY_MIN = 40  # >= 2 missed */15 cycles (or >=4 missed */10) = stall
 NUDGE_MIN_PRIORITY = {"high", "urgent"}  # only high/urgent delegated-stale escalate QUIET->ACT
+
+# Fleet-health (umbrella card 1153683c, AC5). Observe-layer only: inject a
+# threshold-gated FLEET_HEALTH= signal so the orchestrator sees fleet
+# degradation during a heartbeat. Endpoint is admin-scoped fail-closed (PR #1172).
+FLEET_HEALTH_URL = "http://localhost:3420/api/fleet/health"
+DASHBOARD_TOKEN_FILE = Path(__file__).resolve().parent.parent / "store" / ".dashboard-token"
+FLEET_HEALTH_TIMEOUT = 10
 
 # Regex to parse the counts line emitted by tick.py:
 #   counts: mine=N nudgeable=M parked=P
@@ -108,6 +119,87 @@ def count_delegated_nudge_hi(kb_out: str, me: str = "marveen") -> int:
                 if prio in NUDGE_MIN_PRIORITY and owner != me:
                     nudge_hi += 1
     return nudge_hi
+
+
+def fleet_health_reason(health: dict):
+    """Pure helper (card 1153683c AC5): map a parsed /api/fleet/health JSON to
+    (reason_token_or_None, info_line).
+
+    Decision policy on summary.worst:
+      - "down"     -> reason token "FLEET_HEALTH:down" + a summarizing info line
+                      (wedged/halted/muted counts + which agents carry signals).
+      - "degraded" -> NO reason token, info line only. This is DELIBERATE: a
+                      degraded flotta is common/transient and forcing QUIET->ACT
+                      on it would reproduce the fleet's well-documented false-wake
+                      failure mode (see f8a97803 / bare-TICK_DRIVE churn). Only a
+                      hard "down" escalates to a wake reason; "degraded" stays
+                      visible on an already-ACT tick without manufacturing one.
+      - "ok" / missing / empty -> no reason, minimal info line.
+
+    Never raises on a malformed dict: unknown/missing fields degrade to "ok".
+    """
+    summary = {}
+    agents = []
+    if isinstance(health, dict):
+        s = health.get("summary")
+        if isinstance(s, dict):
+            summary = s
+        a = health.get("agents")
+        if isinstance(a, list):
+            agents = a
+
+    worst = summary.get("worst") if isinstance(summary.get("worst"), str) else None
+    wedged = summary.get("wedged", 0)
+    halted = summary.get("halted", 0)
+    muted = summary.get("muted_pipes", 0)
+
+    # Agents that actually carry an active signal / wedge / halt, for the info line.
+    flagged = []
+    for ag in agents:
+        if not isinstance(ag, dict):
+            continue
+        name = ag.get("agent", "?")
+        if ag.get("wedged") or ag.get("halt") or (ag.get("signals") or []):
+            sig = ag.get("signals") or []
+            sig_s = ",".join(str(x) for x in sig) if sig else ""
+            flagged.append(f"{name}{('(' + sig_s + ')') if sig_s else ''}")
+    who = " ".join(flagged) if flagged else "none"
+
+    counts = f"wedged={wedged} halted={halted} muted_pipes={muted}"
+
+    if worst == "down":
+        return "FLEET_HEALTH:down", f"[fleet] DOWN :: {counts} | flagged: {who}"
+    if worst == "degraded":
+        return None, f"[fleet] degraded :: {counts} | flagged: {who}"
+    # ok / missing / empty
+    label = worst if worst else "ok"
+    return None, f"[fleet] {label} :: {counts}"
+
+
+def fetch_fleet_health():
+    """Crash-proof fetch of GET /api/fleet/health. Returns (health_dict_or_None,
+    err_reason_or_None). NEVER raises: on ANY failure (missing token, 401,
+    timeout, unreachable, bad JSON) returns (None, "<short reason>"). Mirrors the
+    run()/keepalive crash-proof philosophy -- a flaky endpoint must not break the
+    VERDICT nor add a false wake reason."""
+    try:
+        token = DASHBOARD_TOKEN_FILE.read_text().strip()
+    except Exception as e:  # noqa: BLE001
+        return None, f"token read error: {e}"
+    if not token:
+        return None, "empty token"
+    try:
+        req = urllib.request.Request(
+            FLEET_HEALTH_URL,
+            headers={"Authorization": f"Bearer {token}"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=FLEET_HEALTH_TIMEOUT) as r:
+            return json.loads(r.read().decode()), None
+    except urllib.error.HTTPError as e:  # noqa: BLE001 -- 401/403/5xx all degrade
+        return None, f"HTTP {e.code}"
+    except Exception as e:  # noqa: BLE001 -- unreachable / timeout / bad JSON
+        return None, f"{type(e).__name__}: {e}"
 
 
 def run(cmd, timeout=60):
@@ -193,6 +285,21 @@ def main():
     lines.append(f"[halt]  exit={halt_code} :: count={halt_n}")
     if halt_code == 1 or (halt_n.isdigit() and int(halt_n) > 0):
         reasons.append(f"HALT:{halt_n}")
+
+    # 4b. Fleet-health snapshot (umbrella card 1153683c, AC5). OBSERVE-layer:
+    #     query GET /api/fleet/health and inject a threshold-gated FLEET_HEALTH=
+    #     wake reason ONLY on summary.worst=="down". Fully crash-proof -- any
+    #     error degrades to "[fleet] unavailable: <reason>" and NEVER adds a
+    #     reason / breaks the VERDICT (conservative down-only threshold avoids
+    #     the fleet's documented false-wake failure mode; see fleet_health_reason).
+    health, fh_err = fetch_fleet_health()
+    if fh_err is not None:
+        lines.append(f"[fleet] unavailable: {fh_err}")
+    else:
+        fh_reason, fh_line = fleet_health_reason(health)
+        lines.append(fh_line)
+        if fh_reason:
+            reasons.append(fh_reason)
 
     # 5. Kanban push (ALWAYS runs -- the hard rule is satisfied here). We only
     #    escalate QUIET->ACT for DELEGATED + stale + high/urgent nudgeable cards;
