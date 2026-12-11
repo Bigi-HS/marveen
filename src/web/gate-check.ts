@@ -28,6 +28,33 @@ export function getQaSeat(): Reviewer {
   return 'thor'
 }
 
+// Design-seat owner resolution (card b77c9a31). The `design` entry in
+// GATE_REVIEWERS is a literal seat TOKEN -- it is NOT an agent-id and no
+// per-agent token can be bound to it. Before this function existed, that made the
+// seat UNFILLABLE: the required set could contain 'design' but no reviewer==token
+// approval (MG-SEC4) could ever satisfy it, so every ui_touched PR dead-ended at
+// missing:['design'].
+//
+// getDesignSeat() resolves the LIVE agent that owns the design seat. Thor owns it
+// (agents/thor/agent-config.json scope.owns includes "design-seat"), so the
+// default is 'thor'. GATE_DESIGN_SEAT may substitute another seat, but ONLY one
+// that is an allowlisted LIVE reviewer -- i.e. a real agent that can hold a token.
+// The design literal itself is excluded from the override allowlist (resolving to
+// it would reintroduce the dead-end), as is any non-allowlisted / retired agent.
+// This mirrors getQaSeat exactly; the one difference is the tighter allowlist
+// (live reviewers only, never 'design'). Fail-safe: anything unrecognised ->
+// 'thor', never an unfillable value.
+export const DESIGN_SEAT_OWNERS: readonly Reviewer[] =
+  GATE_REVIEWERS.filter((r) => r !== 'design')
+
+export function getDesignSeat(): Reviewer {
+  const seat = process.env.GATE_DESIGN_SEAT
+  if (seat && (DESIGN_SEAT_OWNERS as readonly string[]).includes(seat)) {
+    return seat as Reviewer
+  }
+  return 'thor'
+}
+
 export const GATE_VERDICTS = ['approved', 'blocked'] as const
 export type Verdict = (typeof GATE_VERDICTS)[number]
 

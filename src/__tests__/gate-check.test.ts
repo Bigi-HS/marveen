@@ -9,6 +9,7 @@ import {
   requiredReviewers,
   requiredSeatsForRisk,
   getQaSeat,
+  getDesignSeat,
   applyAuthorRecusal,
   evaluateApprovals,
   detectProxyRecordPattern,
@@ -279,6 +280,41 @@ describe('getQaSeat / GATE_QA_SEAT env', () => {
   it('falls back to thor when GATE_QA_SEAT is not a valid reviewer', () => {
     process.env.GATE_QA_SEAT = 'alice'
     expect(getQaSeat()).toBe('thor')
+  })
+})
+
+// Design-seat owner resolution (card b77c9a31). The `design` required seat is a
+// literal seat TOKEN; the LIVE AGENT that may fill it is getDesignSeat(). Mirrors
+// getQaSeat: allowlist-guarded, GATE_DESIGN_SEAT env override, default thor (the
+// agent-config owner). It must NEVER resolve to a non-live/unfillable value --
+// in particular never to the 'design' literal itself (that is the dead-end this
+// card fixes) nor to a non-allowlisted agent.
+describe('getDesignSeat / GATE_DESIGN_SEAT env (card b77c9a31)', () => {
+  afterEach(() => { delete process.env.GATE_DESIGN_SEAT })
+
+  it('defaults to the live owner thor when env is unset', () => {
+    delete process.env.GATE_DESIGN_SEAT
+    expect(getDesignSeat()).toBe('thor')
+  })
+
+  it('honors an allowlisted live reviewer override (GATE_DESIGN_SEAT=chad)', () => {
+    process.env.GATE_DESIGN_SEAT = 'chad'
+    expect(getDesignSeat()).toBe('chad')
+  })
+
+  it('rejects a non-allowlisted GATE_DESIGN_SEAT and falls back to thor', () => {
+    process.env.GATE_DESIGN_SEAT = 'alice'
+    expect(getDesignSeat()).toBe('thor')
+  })
+
+  it('NEVER resolves to the unfillable design literal (fail-safe to thor)', () => {
+    process.env.GATE_DESIGN_SEAT = 'design'
+    expect(getDesignSeat()).toBe('thor')
+  })
+
+  it('ignores the retired gauge agent and falls back to thor', () => {
+    process.env.GATE_DESIGN_SEAT = 'gauge'
+    expect(getDesignSeat()).toBe('thor')
   })
 })
 
