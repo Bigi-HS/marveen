@@ -108,6 +108,15 @@ def _fetch_activities(athlete_id: str, hdrs: dict, d: str) -> list:
 
 
 def _upsert(cur: sqlite3.Cursor, d: str, w: dict, acts: list):
+    # Preserve manual overrides: if a day was hand-corrected (source LIKE
+    # 'manual%', e.g. Boss "I wasn't wearing the watch, call it 7.5h"), the
+    # trailing-window re-pull must NOT clobber it back to the (null) upstream
+    # value. intervals.icu has no data for those days anyway. Card HEALTH-MANUAL.
+    existing = cur.execute(
+        "SELECT source FROM health_data WHERE date = ?", (d,)
+    ).fetchone()
+    if existing and existing[0] and str(existing[0]).startswith('manual'):
+        return
     sleep_secs = w.get('sleepSecs') or 0
     workouts   = [
         {
