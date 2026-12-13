@@ -183,3 +183,37 @@ describe('legitimate deep chain under the limit passes (AC5, no false-positive)'
     expect(escalations.length).toBe(0)
   })
 })
+
+// ── 5. dangling-parent: an unresolvable parent_id fails safe (card 14044aab) ──
+//
+// The assertion-direction guard clamps a BROKEN parent chain to the limit rather
+// than defaulting to root-depth-0 (which would let a cycle with a severed link run
+// forever). This exercises that fail-safe at the ROUTE level: a client references a
+// delegation_parent_id that resolves to no stored row, so the server-derived depth
+// is the limit -> the insert is DECLINED (429) and escalated once, never inserted.
+
+describe('dangling (unresolvable) parent_id fails safe at the limit (AC2, DANGEROUS side)', () => {
+  it('declines a message whose delegation_parent_id references no stored row, and escalates once', async () => {
+    // 999999 was never inserted into this fresh temp DB -> the lookup misses.
+    const danglingParentId = 999999
+    expect(getAgentMessage(danglingParentId)).toBeUndefined()
+
+    const r = await post('marveen', 'marveen', 'hop off a severed chain', {
+      delegation_parent_id: danglingParentId,
+    })
+
+    // Fail-safe: derived depth = limit (NOT 0), so the guard fires and declines.
+    expect(r.status).toBe(429)
+    expect(r.body.error).toBe('delegation_depth_exceeded')
+    expect(r.body.depth).toBe(DELEGATION_DEPTH_LIMIT)
+    expect(r.body.limit).toBe(DELEGATION_DEPTH_LIMIT)
+
+    // The declined message was NOT inserted (no silent depth-0 root sneaking in).
+    const total = (getDb().prepare('SELECT COUNT(*) AS c FROM agent_messages').get() as { c: number }).c
+    expect(total).toBe(0)
+
+    // Escalated exactly once -- a genuine limit hit, not a cry-wolf.
+    expect(escalations.length).toBe(1)
+    expect(escalations[0]).toContain('Delegation depth limit reached')
+  })
+})
