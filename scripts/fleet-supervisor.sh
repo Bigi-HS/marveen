@@ -367,16 +367,31 @@ check_dash_wedge() {
   #
   # Card 39393929: state-change dedup -- alert marveen on first WEDGED detection
   # only (not on every tick); clear the state when the probe recovers.
+  #
+  # Card 72e24e6f (N-consecutive gate): a SINGLE failed deep-probe is usually a
+  # transient event-loop blip (better-sqlite3 WAL-lock during a heavy write
+  # burst) that self-clears by the next tick -- it does NOT need a restart, so
+  # alerting on it is a false alarm (alert-false-alarm-audit "single dead probe").
+  # Require FLEET_DASH_WEDGE_N consecutive failures before alerting, so only a
+  # PERSISTENT wedge pages. The state file now holds the consecutive-fail count
+  # (an integer); a legacy "ok"/"wedged" string reads as 0 (fresh streak).
   dash_alive || return 0
   local wedge_state_file="$STATE_DIR/dash-wedge.state"
-  local last_state
-  last_state=$(cat "$wedge_state_file" 2>/dev/null || echo "ok")
+  local threshold="${FLEET_DASH_WEDGE_N:-3}"
+  local last_count
+  last_count=$(cat "$wedge_state_file" 2>/dev/null || echo 0)
+  case "$last_count" in
+    ''|*[!0-9]*) last_count=0 ;;  # non-numeric (legacy string / empty) -> 0
+  esac
 
   if ! dash_deep_probe; then
-    log "dashboard: WEDGED -- health OK but /api/agents stalled (event-loop may be blocked)"
-    if [ "$last_state" = "ok" ]; then
-      echo "wedged" > "$wedge_state_file"
-      # Alert marveen on first WEDGED (same send pattern as check_channelless_inbox_wedge).
+    local count=$((last_count + 1))
+    echo "$count" > "$wedge_state_file"
+    log "dashboard: WEDGED -- health OK but /api/agents stalled (event-loop may be blocked) ($count/$threshold)"
+    # Alert marveen exactly once, when the streak first reaches the threshold
+    # (a persistent wedge). Past the threshold it stays silent until recovery
+    # resets the streak -- preserving the once-per-episode dedup.
+    if [ "$count" -eq "$threshold" ]; then
       if [ -n "$CURL" ]; then
         local tok
         tok=$(cat "$STORE/.dashboard-token" 2>/dev/null) || tok=""
@@ -384,7 +399,7 @@ check_dash_wedge() {
           local payload
           payload=$(python3 -c \
             "import json,sys; m=sys.argv[1]; print(json.dumps({'from':'fleet-supervisor','to':'marveen','content':m}))" \
-            "dashboard WEDGED: health OK but /api/agents stalled (event-loop blocked). No auto-recovery; manual restart may be needed (card 39393929)." 2>/dev/null)
+            "dashboard WEDGED: health OK but /api/agents stalled (event-loop blocked) for $threshold consecutive probes. No auto-recovery; manual restart may be needed (card 39393929)." 2>/dev/null)
           [ -n "$payload" ] && "$CURL" -sf -X POST "http://127.0.0.1:${DASH_PORT:-3420}/api/messages" \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $tok" \
@@ -393,9 +408,11 @@ check_dash_wedge() {
       fi
     fi
   else
-    if [ "$last_state" = "wedged" ]; then
-      echo "ok" > "$wedge_state_file"
-      log "dashboard: WEDGED resolved (now responding to /api/agents)"
+    if [ "$last_count" -gt 0 ]; then
+      echo 0 > "$wedge_state_file"
+      if [ "$last_count" -ge "$threshold" ]; then
+        log "dashboard: WEDGED resolved (now responding to /api/agents)"
+      fi
     fi
   fi
 }
