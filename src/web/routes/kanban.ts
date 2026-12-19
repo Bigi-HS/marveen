@@ -91,6 +91,41 @@ export function coerceParkedUntil(value: unknown): number | null | undefined {
 }
 
 /**
+ * Raised when boss_waiting is present but is not a bool or the integer 0/1. The
+ * route maps it to HTTP 400 (fail-closed), mirroring InvalidParkedUntilError. See
+ * card 19f15a77: a JSON bool (`true`) passed straight to updateCard failed the
+ * better-sqlite3 bind (bools are not bindable) -> uncaught -> HTTP 500.
+ */
+export class InvalidBossWaitingError extends Error {
+  constructor(public readonly value: unknown) {
+    super(`boss_waiting must be a boolean or the integer 0/1, got: ${JSON.stringify(value)}`)
+    this.name = 'InvalidBossWaitingError'
+  }
+}
+
+/**
+ * Validate/normalize an incoming `boss_waiting` to the stored integer 0/1, so a
+ * JSON boolean never reaches the SQL bind (root cause, card 19f15a77:
+ * `{"boss_waiting": true}` is not a bindable better-sqlite3 value -> HTTP 500).
+ *
+ * The column is `INTEGER NOT NULL DEFAULT 0` (noa-kanban schema), a boolean flag.
+ *
+ * Rules:
+ *  - undefined     -> undefined  (field absent; updateCard leaves the column as-is)
+ *  - true / false  -> 1 / 0
+ *  - integer 1 / 0 -> unchanged
+ *  - anything else (other numbers, strings, null, objects, arrays) ->
+ *    throw InvalidBossWaitingError (route -> 400)
+ */
+export function coerceBossWaiting(value: unknown): number | undefined {
+  if (value === undefined) return undefined
+  if (value === true) return 1
+  if (value === false) return 0
+  if (value === 1 || value === 0) return value
+  throw new InvalidBossWaitingError(value)
+}
+
+/**
  * Query kanban cards directly from the DB with status filtering and pagination.
  * Used by GET /api/kanban to avoid blocking the event loop with a full table
  * scan of 179+ cards when no status filter is provided.
@@ -286,6 +321,18 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
         data.parked_until = coerceParkedUntil(data.parked_until)
       } catch (err) {
         if (err instanceof InvalidParkedUntilError) { json(res, { error: err.message }, 400); return true }
+        throw err
+      }
+    }
+    // Normalize boss_waiting to the stored integer 0/1 before persisting (card
+    // 19f15a77). A JSON bool is not a bindable better-sqlite3 value, so passing it
+    // through to updateCard threw an uncaught bind error -> HTTP 500. Only touch
+    // the key when present; reject-before-write on anything that is not bool/0/1.
+    if ('boss_waiting' in data) {
+      try {
+        data.boss_waiting = coerceBossWaiting(data.boss_waiting)
+      } catch (err) {
+        if (err instanceof InvalidBossWaitingError) { json(res, { error: err.message }, 400); return true }
         throw err
       }
     }
