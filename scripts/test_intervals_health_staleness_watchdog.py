@@ -69,6 +69,12 @@ def _iso(delta_days):
     return (TODAY - timedelta(days=delta_days)).isoformat()
 
 
+# All tracked fields NULL on a day == the WHOLE pull is suspect (genuine sync/cred
+# wedge). The sibling gate only treats such a day as stuck-stale; a day with ANY
+# populated sibling is a device-side gap, not a sync failure.
+_NULL_ALL = {f: None for f in FIELDS}
+
+
 class TestContiguousNullTailGate(unittest.TestCase):
     def _stale(self, rows):
         conn = _make_conn(rows)
@@ -91,14 +97,16 @@ class TestContiguousNullTailGate(unittest.TestCase):
         self.assertEqual(self._stale(rows), {})
 
     def test_2_contiguous_tail_to_most_recent_finalized_alerts(self):
-        # steps NULL on d-2 (newest finalized day) and d-3 contiguously -> true wedge.
+        # WHOLE pull NULL on d-2 (newest finalized day) and d-3 contiguously -> true
+        # wedge (no field arrived at all -> sync/cred stuck). Every tracked field must
+        # be NULL for the sibling gate to treat the day as pull-suspect.
         rows = [
             (_iso(5), {"steps": 10.0}),
             (_iso(4), {"steps": 20.0}),
-            (_iso(3), {"steps": None}),
-            (_iso(2), {"steps": None}),   # newest finalized day, NULL -> tail
-            (_iso(1), {"steps": None}),   # yesterday exempt (not finalized)
-            (_iso(0), {"steps": None}),   # today exempt
+            (_iso(3), dict(_NULL_ALL)),
+            (_iso(2), dict(_NULL_ALL)),   # newest finalized day, whole pull NULL -> tail
+            (_iso(1), dict(_NULL_ALL)),   # yesterday exempt (not finalized)
+            (_iso(0), dict(_NULL_ALL)),   # today exempt
         ]
         stale = self._stale(rows)
         self.assertIn("steps", stale)
@@ -116,8 +124,9 @@ class TestContiguousNullTailGate(unittest.TestCase):
         self.assertEqual(self._stale(rows), {})
 
     def test_4_all_null_window_alerts(self):
-        # Every day NULL for steps -> whole finalized span is the contiguous tail.
-        rows = [(_iso(k), {"steps": None}) for k in range(5, -1, -1)]
+        # Every tracked field NULL on every day (whole-pull-NULL across the window) ->
+        # the entire finalized span is the contiguous tail -> genuine sync failure.
+        rows = [(_iso(k), dict(_NULL_ALL)) for k in range(5, -1, -1)]
         stale = self._stale(rows)
         self.assertIn("steps", stale)
         # Only finalized days flagged; today+yesterday exempt. Finalized = d-2..d-5.
@@ -136,24 +145,77 @@ class TestContiguousNullTailGate(unittest.TestCase):
         ]
         self.assertEqual(self._stale(rows), {})
 
+    # --- sibling gate (second leak, card 8b898160) -------------------------
+    def test_6_sibling_populated_same_day_device_side_does_not_alert(self):
+        # LIVE REPRO 12-19: newest finalized day has sleep_hours=NULL AND hrv=NULL
+        # (both sleep-measured) but steps + resting_hr populated -> the pull arrived,
+        # the NULLs are device-side (wearable not worn to bed). MUST NOT alert.
+        rows = [
+            (_iso(5), {}),  # fully populated (sentinel 100.0 for every field)
+            (_iso(4), {}),
+            (_iso(3), {"sleep_hours": None, "hrv": None,
+                       "steps": 13164.0, "resting_hr": 68.0}),
+            (_iso(2), {"sleep_hours": None, "hrv": None,   # newest finalized day
+                       "steps": 12501.0, "resting_hr": 61.0}),
+            (_iso(1), {"sleep_hours": None, "hrv": None}),  # yesterday exempt
+            (_iso(0), {"sleep_hours": None, "hrv": None}),  # today exempt
+        ]
+        self.assertEqual(self._stale(rows), {})
+
+    def test_7_whole_pull_null_tail_still_alerts(self):
+        # Adversarial counterpart: a WHOLE-pull-NULL day in the contiguous tail is a
+        # genuine sync/cred wedge and MUST still alert for every tracked field.
+        rows = [
+            (_iso(5), {}),
+            (_iso(4), {}),
+            (_iso(3), dict(_NULL_ALL)),   # whole pull NULL
+            (_iso(2), dict(_NULL_ALL)),   # newest finalized day, whole pull NULL
+            (_iso(1), dict(_NULL_ALL)),   # exempt
+            (_iso(0), dict(_NULL_ALL)),   # exempt
+        ]
+        stale = self._stale(rows)
+        for f in FIELDS:
+            self.assertIn(f, stale)
+            self.assertEqual(stale[f], [_iso(3), _iso(2)])
+
+    def test_8_sibling_gate_breaks_tail_older_whole_null_not_flagged(self):
+        # Tail newest finalized day is device-side (sibling populated) -> the sibling
+        # gate breaks the tail there, so an OLDER whole-pull-NULL day is NOT flagged
+        # (it is no longer contiguous with the most-recent finalized day).
+        rows = [
+            (_iso(5), {}),
+            (_iso(4), {}),
+            (_iso(3), dict(_NULL_ALL)),   # older whole-pull-NULL
+            (_iso(2), {"hrv": None, "steps": 500.0,       # newest finalized: device-side
+                       "resting_hr": 60.0, "sleep_hours": 7.0}),
+            (_iso(1), dict(_NULL_ALL)),   # exempt
+            (_iso(0), dict(_NULL_ALL)),   # exempt
+        ]
+        # Newest finalized day has siblings -> not pull-suspect -> tail does not even
+        # start; the older whole-NULL day is an isolated benign gap. No alert.
+        self.assertEqual(self._stale(rows), {})
+
     # --- interface / regression guards -------------------------------------
     def test_healthy_full_window_empty_dict(self):
         rows = [(_iso(k), {"steps": 1.0}) for k in range(5, -1, -1)]
         self.assertEqual(self._stale(rows), {})
 
-    def test_per_field_independence(self):
-        # steps wedged at the tail, hrv isolated old gap. Only steps alerts.
+    def test_per_field_independence_whole_pull_null_tail(self):
+        # A single-field NULL at the tail with populated siblings is device-side (NOT
+        # flagged, see test_6/test_8). Per-field reporting independence still holds for
+        # a genuine wedge: here the whole pull is NULL at the tail (d-2,d-3) so every
+        # tracked field alerts, while the isolated old hrv NULL at d-5 stays benign.
         rows = [
-            (_iso(5), {"steps": 10.0, "hrv": None}),
-            (_iso(4), {"steps": 20.0, "hrv": 40.0}),
-            (_iso(3), {"steps": None, "hrv": 40.0}),
-            (_iso(2), {"steps": None, "hrv": 40.0}),  # tail end
-            (_iso(1), {"steps": None, "hrv": None}),  # exempt
-            (_iso(0), {"steps": None, "hrv": None}),  # exempt
+            (_iso(5), {"hrv": None}),       # isolated OLD hrv gap -> benign
+            (_iso(4), {}),                  # fully populated -> breaks any older tail
+            (_iso(3), dict(_NULL_ALL)),     # whole pull NULL
+            (_iso(2), dict(_NULL_ALL)),     # newest finalized day, whole pull NULL
+            (_iso(1), dict(_NULL_ALL)),     # exempt
+            (_iso(0), dict(_NULL_ALL)),     # exempt
         ]
         stale = self._stale(rows)
-        self.assertIn("steps", stale)
-        self.assertNotIn("hrv", stale)
+        for f in FIELDS:
+            self.assertEqual(stale.get(f), [_iso(3), _iso(2)])
 
 
 if __name__ == "__main__":

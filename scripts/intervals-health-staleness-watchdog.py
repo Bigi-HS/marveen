@@ -66,13 +66,24 @@ def _stale_fields(conn: sqlite3.Connection, today: date, now: datetime,
                   finalization_hours: int = FINALIZATION_HOURS) -> dict[str, list[str]]:
     """Map field -> oldest-first list of ISO days where that field is STUCK-STALE.
 
-    A field is stuck-stale on a finalized day D only if it is NULL on D AND there is
-    NO populated value for that field on ANY finalized day AFTER D within the window.
-    Equivalently we flag ONLY the contiguous NULL tail of finalized days running up to
-    the most-recent finalized day (yesterday). If any newer finalized day has the
-    field populated, an older NULL is a benign isolated upstream gap (the user simply
-    did not wear/sync the tracker that day) and must NOT alert -- re-pulling cannot
-    fill a day the watch never recorded. Empty dict == everything healthy.
+    Two gates combine, both required:
+
+    * contiguous-NULL-tail gate: only the contiguous NULL tail of finalized days
+      running up to the most-recent finalized day is a candidate. A newer finalized
+      day that is populated for the field proves the sync recovered, so every OLDER
+      NULL is a benign isolated upstream gap (re-pulling cannot fill a day the watch
+      never recorded) and must NOT alert.
+    * sibling gate: a per-field NULL on day D counts as stuck-stale ONLY if the WHOLE
+      pull for D is suspect, i.e. EVERY tracked field on D is also NULL. If ANY other
+      tracked field on the SAME day D is populated, D's pull demonstrably arrived and
+      the lone NULL is DEVICE-SIDE (the metric was not recorded that night -- e.g. the
+      wearable was not worn to bed, so sleep_hours / hrv stay NULL while steps /
+      resting_hr survive) -> NOT a sync/cred failure -> must NOT alert. A day with any
+      populated sibling therefore breaks the tail just like a populated-for-the-field
+      day would.
+
+    Only a day whose ENTIRE tracked set is NULL counts as a genuine sync/cred wedge.
+    Empty dict == everything healthy.
     """
     cutoff = now - timedelta(hours=finalization_hours)
     start  = today - timedelta(days=lookback_days - 1)
@@ -97,15 +108,18 @@ def _stale_fields(conn: sqlite3.Connection, today: date, now: datetime,
 
     stale: dict[str, list[str]] = {}
     # Per field, walk finalized days NEWEST-first: flag NULLs only while we are still
-    # in the contiguous NULL tail. The first populated finalized day proves the sync
-    # recovered, so every OLDER NULL is a benign isolated gap -> stop flagging.
+    # in the contiguous tail of WHOLE-PULL-NULL days. The tail breaks at the first
+    # finalized day whose pull arrived -- either the field itself is populated, OR a
+    # SIBLING tracked field on the same day is populated (device-side NULL, not a sync
+    # wedge). Every OLDER NULL beyond that break is a benign isolated gap.
     for fi, field in enumerate(TRACKED_FIELDS):
         tail_days: list[str] = []
         for d, values in reversed(finalized_rows):
-            if values[fi] is None:
-                tail_days.append(d)
-            else:
-                break  # populated finalized day -> older NULLs are benign gaps
+            if values[fi] is not None:
+                break  # field populated -> older NULLs are benign gaps
+            if any(v is not None for v in values):
+                break  # sibling populated -> pull arrived, NULL is device-side, not a wedge
+            tail_days.append(d)  # whole pull NULL -> genuine sync/cred wedge
         if tail_days:
             stale[field] = list(reversed(tail_days))  # oldest-first, as before
     return stale

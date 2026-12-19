@@ -213,16 +213,28 @@ class StaleFieldsTest(unittest.TestCase):
         self.assertIn("steps", watchdog.TRACKED_FIELDS)
         self.assertIn("resting_hr", watchdog.TRACKED_FIELDS)
 
-    def test_old_day_null_sleep_and_hrv_flagged_per_field(self):
+    def test_old_day_null_sleep_and_hrv_device_side_not_flagged(self):
+        # sibling gate (card 8b898160): sleep_hours+hrv NULL but steps+resting_hr
+        # populated the SAME day -> the pull arrived, the NULLs are device-side
+        # (wearable not worn to bed), NOT a sync/cred wedge -> MUST NOT flag.
         today = date(2026, 11, 28)
         now = datetime(2026, 11, 28, 12, 0)
         rows = [dict(date="2026-11-24", steps=5000, resting_hr=50,
                      hrv=None, sleep_hours=None)]
+        self.assertEqual(self._stale(rows, today, now), {})
+
+    def test_old_day_whole_pull_null_flagged_per_field(self):
+        # Genuine wedge: EVERY tracked field NULL the same day (whole pull missing) ->
+        # flag every tracked field. Per-field reporting independence preserved.
+        today = date(2026, 11, 28)
+        now = datetime(2026, 11, 28, 12, 0)
+        rows = [dict(date="2026-11-24", steps=None, resting_hr=None,
+                     hrv=None, sleep_hours=None)]
         stale = self._stale(rows, today, now)
         self.assertEqual(stale.get("hrv"), ["2026-11-24"])
         self.assertEqual(stale.get("sleep_hours"), ["2026-11-24"])
-        self.assertNotIn("steps", stale)
-        self.assertNotIn("resting_hr", stale)
+        self.assertEqual(stale.get("steps"), ["2026-11-24"])
+        self.assertEqual(stale.get("resting_hr"), ["2026-11-24"])
 
     def test_today_still_filling_not_flagged(self):
         today = date(2026, 11, 28)
@@ -246,11 +258,14 @@ class StaleFieldsTest(unittest.TestCase):
         self.assertEqual(self._stale(rows, today, now), {})
 
     def test_multiple_days_per_field_ordered_oldest_first(self):
+        # Multi-day contiguous WHOLE-pull-NULL tail -> oldest-first per-field list.
+        # (A single-field hrv-NULL tail with populated siblings would be device-side
+        # and must NOT flag -- see test_old_day_null_sleep_and_hrv_device_side.)
         today = date(2026, 11, 28)
         now = datetime(2026, 11, 28, 12, 0)
         rows = [
-            dict(date="2026-11-25", steps=100, resting_hr=50, hrv=None, sleep_hours=7.0),
-            dict(date="2026-11-24", steps=100, resting_hr=50, hrv=None, sleep_hours=7.0),
+            dict(date="2026-11-25", steps=None, resting_hr=None, hrv=None, sleep_hours=None),
+            dict(date="2026-11-24", steps=None, resting_hr=None, hrv=None, sleep_hours=None),
         ]
         stale = self._stale(rows, today, now)
         self.assertEqual(stale.get("hrv"), ["2026-11-24", "2026-11-25"])
