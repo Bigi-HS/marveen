@@ -358,6 +358,7 @@ export function startMessageRouter(): NodeJS.Timeout {
         mainAgentId: MAIN_AGENT_ID,
         isKnownAgent,
         readAgentTeam,
+        canonicalAgentId,
       })
 
       try {
